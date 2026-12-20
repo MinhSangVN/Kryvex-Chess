@@ -1,0 +1,26 @@
+[package]
+name = "kryvex"
+version = "1.0.0"
+edition = "2021"
+authors = ["Kryvex Chess Contributors"]
+description = "Kryvex — a high-performance UCI chess engine written from scratch in Rust"
+license = "MIT"
+repository = "https://github.com/MinhSangVN/Kryvex-Chess"
+readme = "README.md"
+keywords = ["chess", "chess-engine", "uci", "bitboard", "alpha-beta"]
+categories = ["games"]
+
+[[bin]]
+name = "kryvex"
+path = "src/main.rs"
+
+[lib]
+name = "kryvex"
+path = "src/lib.rs"
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = true

@@ -1,0 +1,1028 @@
+//! Kryvex alpha-beta PVS search engine with modern pruning & Lazy SMP support.
+//!
+//! Techniques implemented (referencing classic and modern top engines including
+//! Stockfish, Triumviratus, Reckless, Viridithas, Alexandria, and Patricia):
+//! - Iterative Deepening with Aspiration Windows
+//! - Principal Variation Search (PVS)
+//! - Lockless Transposition Table with exact/lower/upper bounds & prefetch
+//! - Check Extension & PV-node IIR (Internal Iterative Reduction)
+//! - Reverse Futility Pruning (RFP / Static Null Move Pruning)
+//! - Razoring
+//! - Null-Move Pruning (NMP) with adaptive R & zugzwang guard + verification
+//! - ProbCut (shallow capture search for beta cutoffs)
+//! - Late Move Pruning (LMP)
+//! - Futility Pruning (quiet moves)
+//! - SEE Pruning (tactical & quiet)
+//! - Late Move Reductions (LMR) with log table + PV, improving, check, history adjustments
+//! - Quiescence Search with stand-pat, delta pruning, MVV-LVA & SEE pruning
+//! - Gravity history + capture history + 1-ply continuation history + killers + countermoves
+//! - Adaptive soft/hard time management (Alexandria-inspired stability & panic factors)
+//! - Lazy SMP parallel search threads
+
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::Arc;
+use std::thread;
+use std::time::{Duration, Instant};
+
+use crate::book::{self, OpeningBook};
+use crate::eval::{evaluate, PawnTable};
+use crate::movegen::{generate_moves, MoveList};
+use crate::movepick::{gen_and_score_quiescence, pick_next, score_all_moves, SearchHeuristics};
+use crate::position::Position;
+use crate::psqt::SEE_VALUE;
+use crate::tt::{is_valid_tt_cutoff, TranspositionTable, BOUND_EXACT, BOUND_LOWER, BOUND_UPPER};
+use crate::types::{
+    is_mate_score, mate_in, mated_in, score_from_tt, score_to_tt, Depth, Move, Score, INF,
+    MATE_BOUND, MAX_PLY,
+};
+
+#[derive(Clone)]
+pub struct SearchLimits {
+    pub depth: Option<Depth>,
+    pub nodes: Option<u64>,
+    pub movetime_ms: Option<u64>,
+    pub wtime_ms: Option<u64>,
+    pub btime_ms: Option<u64>,
+    pub winc_ms: Option<u64>,
+    pub binc_ms: Option<u64>,
+    pub movestogo: Option<u64>,
+    pub infinite: bool,
+}
+
+impl Default for SearchLimits {
+    fn default() -> Self {
+        SearchLimits {
+            depth: None,
+            nodes: None,
+            movetime_ms: None,
+            wtime_ms: None,
+            btime_ms: None,
+            winc_ms: None,
+            binc_ms: None,
+            movestogo: None,
+            infinite: false,
+        }
+    }
+}
+
+#[derive(Clone)]
+pub struct EngineOptions {
+    pub hash_mb: usize,
+    pub threads: usize,
+    pub move_overhead_ms: u64,
+    pub own_book: bool,
+    pub show_wdl: bool,
+    pub book_path: Option<String>,
+    pub contempt: Score,
+}
+
+impl Default for EngineOptions {
+    fn default() -> Self {
+        EngineOptions {
+            hash_mb: 64,
+            threads: 1,
+            move_overhead_ms: 20,
+            own_book: true,
+            show_wdl: false,
+            book_path: None,
+            contempt: 0,
+        }
+    }
+}
+
+pub struct SearchResult {
+    pub best_move: Move,
+    pub score: Score,
+    pub depth: Depth,
+    pub nodes: u64,
+    pub elapsed_ms: u64,
+    pub pv: Vec<Move>,
+}
+
+struct TimeManager {
+    start: Instant,
+    soft_ms: u64,
+    hard_ms: u64,
+    max_nodes: Option<u64>,
+    infinite: bool,
+    stopped: Arc<AtomicBool>,
+}
+
+impl TimeManager {
+    fn new(pos: &Position, limits: &SearchLimits, overhead_ms: u64, stopped: Arc<AtomicBool>) -> Self {
+        let (soft, hard) = if limits.infinite || limits.movetime_ms.is_none() && limits.wtime_ms.is_none() && limits.btime_ms.is_none() {
+            (u64::MAX / 2, u64::MAX / 2)
+        } else if let Some(mt) = limits.movetime_ms {
+            let safe = mt.saturating_sub(overhead_ms).max(1);
+            (safe, safe)
+        } else {
+            let time = match pos.side {
+                crate::types::Color::White => limits.wtime_ms.unwrap_or(10_000),
+                crate::types::Color::Black => limits.btime_ms.unwrap_or(10_000),
+            };
+            let inc = match pos.side {
+                crate::types::Color::White => limits.winc_ms.unwrap_or(0),
+                crate::types::Color::Black => limits.binc_ms.unwrap_or(0),
+            };
+            let mtg = limits.movestogo.unwrap_or(28).max(1).min(60);
+            let avail = time.saturating_sub(overhead_ms).max(5);
+            let base = (avail / mtg) + (inc * 3) / 4;
+            let soft = base.clamp(5, (avail * 6) / 10);
+            let hard = (base * 3).clamp(soft, (avail * 4) / 5);
+            (soft, hard)
+        };
+
+        TimeManager {
+            start: Instant::now(),
+            soft_ms: soft,
+            hard_ms: hard,
+            max_nodes: limits.nodes,
+            infinite: limits.infinite,
+            stopped,
+        }
+    }
+
+    #[inline]
+    fn elapsed_ms(&self) -> u64 {
+        self.start.elapsed().as_millis() as u64
+    }
+
+    #[inline]
+    fn should_stop_hard(&self, local_nodes: u64, global_nodes: &AtomicU64) -> bool {
+        if self.stopped.load(Ordering::Relaxed) {
+            return true;
+        }
+        if let Some(max_n) = self.max_nodes {
+            if local_nodes >= max_n || global_nodes.load(Ordering::Relaxed) >= max_n {
+                self.stopped.store(true, Ordering::Relaxed);
+                return true;
+            }
+        }
+        if !self.infinite && (local_nodes & 2047) == 0 {
+            if self.elapsed_ms() >= self.hard_ms {
+                self.stopped.store(true, Ordering::Relaxed);
+                return true;
+            }
+        }
+        false
+    }
+}
+
+struct PvTable {
+    moves: [[Move; MAX_PLY]; MAX_PLY],
+    len: [usize; MAX_PLY],
+}
+
+impl PvTable {
+    fn new() -> Self {
+        PvTable {
+            moves: [[Move::NONE; MAX_PLY]; MAX_PLY],
+            len: [0; MAX_PLY],
+        }
+    }
+
+    #[inline]
+    fn clear_ply(&mut self, ply: usize) {
+        if ply < MAX_PLY {
+            self.len[ply] = 0;
+        }
+    }
+
+    #[inline]
+    fn update(&mut self, ply: usize, mv: Move) {
+        if ply + 1 >= MAX_PLY {
+            return;
+        }
+        self.moves[ply][ply] = mv;
+        let child_len = self.len[ply + 1];
+        for i in (ply + 1)..child_len {
+            self.moves[ply][i] = self.moves[ply + 1][i];
+        }
+        self.len[ply] = child_len.max(ply + 1);
+    }
+
+    fn root_pv(&self) -> Vec<Move> {
+        let l = self.len[0].min(MAX_PLY);
+        self.moves[0][..l]
+            .iter()
+            .copied()
+            .take_while(|m| m.is_some())
+            .collect()
+    }
+}
+
+#[inline]
+fn build_lmr_table() -> [[i32; 64]; 64] {
+    let mut table = [[0i32; 64]; 64];
+    for d in 1..64 {
+        for m in 1..64 {
+            let val = 0.77 + (d as f64).ln() * (m as f64).ln() / 2.36;
+            table[d][m] = val.floor() as i32;
+        }
+    }
+    table
+}
+
+struct Worker<'a> {
+    pos: Position,
+    tt: &'a TranspositionTable,
+    pawn_table: PawnTable,
+    h: SearchHeuristics,
+    pv: PvTable,
+    lmr: [[i32; 64]; 64],
+    static_evals: [Score; MAX_PLY + 4],
+    last_move_info: [Option<(usize, usize)>; MAX_PLY + 4],
+    nodes: u64,
+    seldepth: usize,
+    global_nodes: &'a AtomicU64,
+    tm: &'a TimeManager,
+    stopped: bool,
+    contempt: Score,
+    is_main: bool,
+}
+
+impl<'a> Worker<'a> {
+    fn new(
+        pos: Position,
+        tt: &'a TranspositionTable,
+        global_nodes: &'a AtomicU64,
+        tm: &'a TimeManager,
+        contempt: Score,
+        is_main: bool,
+    ) -> Self {
+        Worker {
+            pos,
+            tt,
+            pawn_table: PawnTable::default(),
+            h: SearchHeuristics::new(),
+            pv: PvTable::new(),
+            lmr: build_lmr_table(),
+            static_evals: [0; MAX_PLY + 4],
+            last_move_info: [None; MAX_PLY + 4],
+            nodes: 0,
+            seldepth: 0,
+            global_nodes,
+            tm,
+            stopped: false,
+            contempt,
+            is_main,
+        }
+    }
+
+    #[inline]
+    fn check_time(&mut self) -> bool {
+        if self.stopped {
+            return true;
+        }
+        if self.tm.should_stop_hard(self.nodes, self.global_nodes) {
+            self.stopped = true;
+            return true;
+        }
+        false
+    }
+
+    #[inline]
+    fn eval(&mut self) -> Score {
+        evaluate(&self.pos, &mut self.pawn_table)
+    }
+
+    fn qsearch(&mut self, mut alpha: Score, beta: Score, ply: usize) -> Score {
+        if self.check_time() {
+            return 0;
+        }
+        self.nodes += 1;
+        if ply > self.seldepth {
+            self.seldepth = ply;
+        }
+
+        if ply >= MAX_PLY - 1 {
+            return self.eval();
+        }
+        if ply > 0 && self.pos.is_draw() {
+            return self.contempt_draw();
+        }
+
+        let in_check = self.pos.in_check();
+        let mut stand_pat = -INF;
+
+        if !in_check {
+            stand_pat = self.eval();
+            if stand_pat >= beta {
+                return stand_pat;
+            }
+            if stand_pat > alpha {
+                alpha = stand_pat;
+            }
+        }
+
+        // Probe TT in quiescence
+        let tt_entry = self.tt.probe(self.pos.hash);
+        if let Some(e) = tt_entry {
+            if let Some(sc) = is_valid_tt_cutoff(&e, 0, alpha, beta, ply) {
+                return sc;
+            }
+        }
+
+        let mut list = MoveList::new();
+        let mut scores = [0i32; 256];
+        gen_and_score_quiescence(&self.pos, &mut list, &mut scores, &self.h, in_check);
+
+        let mut best_score = if in_check { mated_in(ply) } else { stand_pat };
+        let mut best_move = Move::NONE;
+        let orig_alpha = alpha;
+        let mut legal_count = 0;
+
+        for i in 0..list.len() {
+            let mv = pick_next(&mut list, &mut scores, i);
+
+            if !in_check {
+                // Delta pruning: skip captures that cannot possibly raise alpha even with a margin
+                let cap_val = self
+                    .pos
+                    .captured_piece_type(mv)
+                    .map(|p| SEE_VALUE[p as usize])
+                    .unwrap_or(0);
+                let promo_gain = if mv.is_promo() {
+                    SEE_VALUE[mv.promo_piece() as usize] - SEE_VALUE[crate::types::PieceType::Pawn as usize]
+                } else {
+                    0
+                };
+                if stand_pat + cap_val + promo_gain + 200 < alpha {
+                    continue;
+                }
+                // SEE pruning: skip losing captures
+                if !self.pos.see_ge(mv, 0) {
+                    continue;
+                }
+            }
+
+            if !self.pos.make_move(mv) {
+                continue;
+            }
+            self.tt.prefetch(self.pos.hash);
+            legal_count += 1;
+
+            let score = -self.qsearch(-beta, -alpha, ply + 1);
+            self.pos.unmake_move(mv);
+
+            if self.stopped {
+                return 0;
+            }
+
+            if score > best_score {
+                best_score = score;
+                best_move = mv;
+                if score > alpha {
+                    alpha = score;
+                    if score >= beta {
+                        break;
+                    }
+                }
+            }
+        }
+
+        if in_check && legal_count == 0 {
+            return mated_in(ply);
+        }
+
+        let bound = if best_score >= beta {
+            BOUND_LOWER
+        } else if best_score > orig_alpha {
+            BOUND_EXACT
+        } else {
+            BOUND_UPPER
+        };
+        let se = if in_check { 0 } else { stand_pat.clamp(-30_000, 30_000) as i16 };
+        self.tt.store(
+            self.pos.hash,
+            best_move,
+            score_to_tt(best_score, ply),
+            se,
+            0,
+            bound,
+            false,
+        );
+
+        best_score
+    }
+
+    #[inline]
+    fn contempt_draw(&self) -> Score {
+        // Small contempt bias (positive makes Kryvex avoid early draws against weaker/equal sides)
+        -self.contempt
+    }
+
+    fn negamax<const PV: bool>(
+        &mut self,
+        mut depth: Depth,
+        mut alpha: Score,
+        beta: Score,
+        ply: usize,
+        allow_null: bool,
+    ) -> Score {
+        self.pv.clear_ply(ply);
+
+        if self.check_time() {
+            return 0;
+        }
+
+        if ply >= MAX_PLY - 1 {
+            return self.eval();
+        }
+
+        let is_root = ply == 0;
+        let in_check = self.pos.in_check();
+
+        // Check extension: never enter qsearch while in check
+        if in_check {
+            depth += 1;
+        }
+
+        if depth <= 0 {
+            return self.qsearch(alpha, beta, ply);
+        }
+
+        self.nodes += 1;
+        if ply > self.seldepth {
+            self.seldepth = ply;
+        }
+
+        if !is_root {
+            if self.pos.is_draw() {
+                return self.contempt_draw();
+            }
+            // Mate distance pruning
+            alpha = alpha.max(mated_in(ply));
+            let m_beta = beta.min(mate_in(ply + 1));
+            if alpha >= m_beta {
+                return alpha;
+            }
+        }
+
+        let orig_alpha = alpha;
+        let pos_hash = self.pos.hash;
+
+        // 1. Transposition table probe
+        let tt_entry = self.tt.probe(pos_hash);
+        let mut tt_move = Move::NONE;
+        if let Some(e) = tt_entry {
+            if self.pos.is_pseudo_legal(e.mv) {
+                tt_move = e.mv;
+            }
+            if !PV && !is_root {
+                if let Some(sc) = is_valid_tt_cutoff(&e, depth, alpha, beta, ply) {
+                    return sc;
+                }
+            }
+        }
+
+        // 2. Static evaluation & improving heuristic
+        let static_eval = if in_check {
+            -INF
+        } else if let Some(e) = tt_entry {
+            let cached = e.static_eval as Score;
+            if cached != 0 && cached.abs() < MATE_BOUND {
+                let tt_sc = score_from_tt(e.score, ply);
+                if (e.bound == BOUND_EXACT)
+                    || (e.bound == BOUND_LOWER && tt_sc > cached)
+                    || (e.bound == BOUND_UPPER && tt_sc < cached)
+                {
+                    tt_sc
+                } else {
+                    cached
+                }
+            } else {
+                self.eval()
+            }
+        } else {
+            self.eval()
+        };
+
+        self.static_evals[ply] = static_eval;
+        let improving = !in_check
+            && ply >= 2
+            && self.static_evals[ply - 2] > -MATE_BOUND
+            && static_eval > self.static_evals[ply - 2];
+
+        // 3. Pre-move pruning (non-PV nodes, not in check)
+        if !PV && !in_check && !is_mate_score(beta) {
+            // Reverse Futility Pruning (static null-move pruning)
+            if depth <= 7 {
+                let rfp_margin = 78 * depth - if improving { 45 } else { 0 };
+                if static_eval - rfp_margin >= beta {
+                    return static_eval;
+                }
+            }
+
+            // Razoring
+            if depth <= 3 && static_eval + 180 + 160 * depth <= alpha {
+                let q = self.qsearch(alpha, beta, ply);
+                if q <= alpha {
+                    return q;
+                }
+            }
+
+            // Null-Move Pruning (NMP) with adaptive reduction and zugzwang guard
+            if allow_null
+                && depth >= 3
+                && static_eval >= beta
+                && self.pos.has_non_pawn_material(self.pos.side)
+                && self.pos.phase >= 2
+            {
+                let r = 3 + depth / 3 + ((static_eval - beta) / 200).clamp(0, 3);
+                let prev_info = self.last_move_info[ply];
+                self.last_move_info[ply + 1] = None;
+                self.pos.make_null_move();
+                self.tt.prefetch(self.pos.hash);
+                let null_score = -self.negamax::<false>(depth - 1 - r, -beta, -beta + 1, ply + 1, false);
+                self.pos.unmake_null_move();
+                self.last_move_info[ply] = prev_info;
+
+                if self.stopped {
+                    return 0;
+                }
+
+                if null_score >= beta {
+                    if is_mate_score(null_score) {
+                        return beta;
+                    }
+                    // Verification search at high depths to guard against zugzwang
+                    if depth >= 10 {
+                        let verify = self.negamax::<false>(depth - r, beta - 1, beta, ply, false);
+                        if verify >= beta {
+                            return verify;
+                        }
+                    } else {
+                        return null_score;
+                    }
+                }
+            }
+
+            // ProbCut: shallow tactical search to confirm clear beta cutoff
+            if depth >= 5 && beta.abs() < MATE_BOUND {
+                let pc_beta = beta + 180;
+                let pc_depth = depth - 4;
+                let mut pc_list = MoveList::new();
+                let mut pc_scores = [0i32; 256];
+                gen_and_score_quiescence(&self.pos, &mut pc_list, &mut pc_scores, &self.h, false);
+                for i in 0..pc_list.len() {
+                    let mv = pick_next(&mut pc_list, &mut pc_scores, i);
+                    if !self.pos.see_ge(mv, pc_beta - static_eval) {
+                        continue;
+                    }
+                    if !self.pos.make_move(mv) {
+                        continue;
+                    }
+                    self.tt.prefetch(self.pos.hash);
+                    let mut sc = -self.qsearch(-pc_beta, -pc_beta + 1, ply + 1);
+                    if sc >= pc_beta {
+                        sc = -self.negamax::<false>(pc_depth, -pc_beta, -pc_beta + 1, ply + 1, true);
+                    }
+                    self.pos.unmake_move(mv);
+                    if self.stopped {
+                        return 0;
+                    }
+                    if sc >= pc_beta {
+                        return sc;
+                    }
+                }
+            }
+        }
+
+        // Internal Iterative Reduction (IIR) when no TT move exists at high depth
+        if tt_move.is_none() && depth >= 4 {
+            depth -= 1;
+        }
+
+        // 4. Move generation & staged scoring
+        let mut list = MoveList::new();
+        generate_moves::<false>(&self.pos, &mut list);
+        let mut scores = [0i32; 256];
+        let prev1 = if ply > 0 { self.last_move_info[ply] } else { None };
+        score_all_moves(&self.pos, &list, &mut scores, tt_move, ply, prev1, &self.h);
+
+        let mut best_score = -INF;
+        let mut best_move = Move::NONE;
+        let mut legal_moves = 0usize;
+        let mut quiet_tried = [Move::NONE; 64];
+        let mut quiet_cnt = 0usize;
+        let mut cap_tried = [Move::NONE; 32];
+        let mut cap_cnt = 0usize;
+
+        for i in 0..list.len() {
+            let mv = pick_next(&mut list, &mut scores, i);
+            let is_tactical = self.pos.is_tactical(mv);
+            let moving_piece = self.pos.piece_at(mv.from_sq());
+            let cap_pt = self.pos.captured_piece_type(mv);
+
+            // 5. Move-loop pruning (quiet moves, non-root, not in check)
+            if !is_root && !PV && !in_check && best_score > -MATE_BOUND {
+                if !is_tactical {
+                    // Late Move Pruning (LMP)
+                    let lmp_limit = (3 + depth * depth) / if improving { 1 } else { 2 };
+                    if depth <= 5 && legal_moves as i32 >= lmp_limit {
+                        continue;
+                    }
+                    // Futility Pruning
+                    let fp_margin = 95 * depth + 110;
+                    if depth <= 4 && static_eval + fp_margin <= alpha {
+                        continue;
+                    }
+                    // Quiet SEE pruning
+                    if depth <= 3 && !self.pos.see_ge(mv, -55 * depth) {
+                        continue;
+                    }
+                } else if depth <= 3 && !mv.is_promo() && !self.pos.see_ge(mv, -95 * depth) {
+                    // Tactical SEE pruning
+                    continue;
+                }
+            }
+
+            if !self.pos.make_move(mv) {
+                continue;
+            }
+            self.tt.prefetch(self.pos.hash);
+
+            let gives_check = self.pos.in_check();
+            self.last_move_info[ply + 1] = Some((moving_piece.index(), mv.to_sq().index()));
+            legal_moves += 1;
+
+            let new_depth = depth - 1;
+            let mut score: Score;
+
+            if legal_moves == 1 {
+                score = -self.negamax::<PV>(new_depth, -beta, -alpha, ply + 1, true);
+            } else {
+                // Late Move Reductions (LMR) — inspired by Stockfish/Reckless/Triumviratus
+                let mut r = 0;
+                if depth >= 3 && legal_moves >= 3 && !is_tactical && !in_check && !gives_check {
+                    let d_idx = (depth as usize).min(63);
+                    let m_idx = legal_moves.min(63);
+                    r = self.lmr[d_idx][m_idx];
+                    if PV {
+                        r -= 1;
+                    }
+                    if improving {
+                        r -= 1;
+                    }
+                    if mv == self.h.killers[ply][0] || mv == self.h.killers[ply][1] {
+                        r -= 1;
+                    }
+                    let hist = self.h.quiet_score(
+                        self.pos.side.flip() as usize,
+                        moving_piece.index(),
+                        mv,
+                        prev1,
+                    );
+                    r -= hist / 4096;
+                    r = r.clamp(0, new_depth - 1);
+                } else if depth >= 3 && legal_moves >= 6 && is_tactical && !gives_check && scores[i] < 0 {
+                    // Reduce bad captures slightly
+                    r = 1;
+                }
+
+                // Zero-window search
+                score = -self.negamax::<false>(new_depth - r, -alpha - 1, -alpha, ply + 1, true);
+
+                // Re-search at full depth if reduced search improved alpha
+                if score > alpha && r > 0 {
+                    score = -self.negamax::<false>(new_depth, -alpha - 1, -alpha, ply + 1, true);
+                }
+
+                // Full-window PVS re-search on PV nodes
+                if PV && score > alpha && score < beta {
+                    score = -self.negamax::<true>(new_depth, -beta, -alpha, ply + 1, true);
+                }
+            }
+
+            self.pos.unmake_move(mv);
+
+            if self.stopped {
+                return 0;
+            }
+
+            if score > best_score {
+                best_score = score;
+                best_move = mv;
+                if score > alpha {
+                    alpha = score;
+                    if PV {
+                        self.pv.update(ply, mv);
+                    }
+                    if score >= beta {
+                        let bonus = (depth * depth * 16).min(2000);
+                        let us_idx = self.pos.side as usize;
+                        if !is_tactical {
+                            self.h.update_killer(ply, mv);
+                            if let Some((pp, pt)) = prev1 {
+                                self.h.update_counter(pp, pt, mv);
+                            }
+                            self.h.update_quiet_history(us_idx, moving_piece.index(), mv, prev1, bonus);
+                            // Malus to previously tried quiet moves that failed to cut off
+                            for &qm in &quiet_tried[..quiet_cnt] {
+                                let qp = self.pos.piece_at(qm.from_sq()).index();
+                                self.h.update_quiet_history(us_idx, qp, qm, prev1, -bonus / 2);
+                            }
+                        } else if let Some(cpt) = cap_pt {
+                            self.h.update_capture_history(moving_piece.index(), mv.to_sq().index(), cpt, bonus);
+                            for &cm in &cap_tried[..cap_cnt] {
+                                if let Some(ocpt) = self.pos.captured_piece_type(cm) {
+                                    let cp = self.pos.piece_at(cm.from_sq()).index();
+                                    self.h.update_capture_history(cp, cm.to_sq().index(), ocpt, -bonus / 2);
+                                }
+                            }
+                        }
+                        break;
+                    }
+                }
+            }
+
+            if !is_tactical && quiet_cnt < quiet_tried.len() {
+                quiet_tried[quiet_cnt] = mv;
+                quiet_cnt += 1;
+            } else if is_tactical && cap_cnt < cap_tried.len() {
+                cap_tried[cap_cnt] = mv;
+                cap_cnt += 1;
+            }
+        }
+
+        if legal_moves == 0 {
+            return if in_check { mated_in(ply) } else { self.contempt_draw() };
+        }
+
+        // Store in TT
+        let bound = if best_score >= beta {
+            BOUND_LOWER
+        } else if best_score > orig_alpha {
+            BOUND_EXACT
+        } else {
+            BOUND_UPPER
+        };
+        let se = if in_check { 0 } else { static_eval.clamp(-30_000, 30_000) as i16 };
+        self.tt.store(
+            pos_hash,
+            best_move,
+            score_to_tt(best_score, ply),
+            se,
+            depth.clamp(0, 120) as i8,
+            bound,
+            PV,
+        );
+
+        best_score
+    }
+
+    fn iterative_deepening(&mut self, max_depth: Depth, show_wdl: bool, print_info: bool) -> SearchResult {
+        let mut best_move = Move::NONE;
+        let mut best_score = 0;
+        let mut best_pv: Vec<Move> = Vec::new();
+        let mut last_depth = 0;
+
+        // Guarantee at least one legal move fallback immediately
+        let mut root_moves = MoveList::new();
+        generate_moves::<false>(&self.pos, &mut root_moves);
+        for &m in root_moves.as_slice() {
+            if self.pos.make_move(m) {
+                self.pos.unmake_move(m);
+                best_move = m;
+                break;
+            }
+        }
+
+        let mut stable_count = 0u32;
+        let mut prev_score = 0;
+
+        for depth in 1..=max_depth {
+            self.seldepth = 0;
+            let mut window = 28;
+            let mut alpha = -INF;
+            let mut beta = INF;
+
+            if depth >= 5 && !is_mate_score(best_score) {
+                alpha = (best_score - window).max(-INF);
+                beta = (best_score + window).min(INF);
+            }
+
+            let mut score;
+            loop {
+                score = self.negamax::<true>(depth, alpha, beta, 0, true);
+                if self.stopped {
+                    break;
+                }
+                if score <= alpha {
+                    beta = (alpha + beta) / 2;
+                    alpha = (score - window).max(-INF);
+                } else if score >= beta {
+                    beta = (score + window).min(INF);
+                } else {
+                    break;
+                }
+                window *= 2;
+                if window > 1200 {
+                    alpha = -INF;
+                    beta = INF;
+                }
+            }
+
+            if self.stopped {
+                // Keep previous completed iteration's move unless we never completed depth 1
+                if last_depth == 0 {
+                    let pv = self.pv.root_pv();
+                    if let Some(&m) = pv.first() {
+                        best_move = m;
+                        best_score = score;
+                        best_pv = pv;
+                        last_depth = depth;
+                    }
+                }
+                break;
+            }
+
+            let pv = self.pv.root_pv();
+            if let Some(&m) = pv.first() {
+                if m == best_move {
+                    stable_count += 1;
+                } else {
+                    stable_count = 0;
+                }
+                best_move = m;
+                best_score = score;
+                best_pv = pv;
+                last_depth = depth;
+            }
+
+            self.global_nodes.fetch_add(self.nodes, Ordering::Relaxed);
+            self.nodes = 0;
+
+            let total_nodes = self.global_nodes.load(Ordering::Relaxed);
+            let elapsed = self.tm.elapsed_ms().max(1);
+            let nps = (total_nodes * 1000) / elapsed;
+
+            if print_info && self.is_main {
+                let score_str = if is_mate_score(best_score) {
+                    let plies = 31_000 - best_score.abs();
+                    let moves = (plies + 1) / 2;
+                    let sign = if best_score > 0 { 1 } else { -1 };
+                    format!("mate {}", sign * moves)
+                } else {
+                    format!("cp {best_score}")
+                };
+                let wdl_str = if show_wdl {
+                    let (w, d, l) = compute_wdl(best_score);
+                    format!(" wdl {w} {d} {l}")
+                } else {
+                    String::new()
+                };
+                let pv_str: String = best_pv
+                    .iter()
+                    .map(|m| m.to_uci())
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                println!(
+                    "info depth {depth} seldepth {} score {score_str}{wdl_str} nodes {total_nodes} nps {nps} hashfull {} time {elapsed} pv {pv_str}",
+                    self.seldepth,
+                    self.tt.hashfull()
+                );
+            }
+
+            // Dynamic soft time management (Alexandria-inspired stability / panic factors)
+            if self.is_main && !self.tm.infinite && depth >= 4 {
+                let drop = prev_score - best_score;
+                let mut soft_factor = 1.0f64;
+                if stable_count >= 4 {
+                    soft_factor *= 0.65;
+                } else if stable_count >= 2 {
+                    soft_factor *= 0.85;
+                }
+                if drop >= 35 {
+                    soft_factor *= 1.45;
+                } else if drop >= 15 {
+                    soft_factor *= 1.2;
+                }
+                let adjusted_soft = (self.tm.soft_ms as f64 * soft_factor) as u64;
+                if elapsed >= adjusted_soft.min(self.tm.hard_ms) {
+                    self.tm.stopped.store(true, Ordering::Relaxed);
+                    break;
+                }
+            }
+
+            prev_score = best_score;
+            self.h.decay();
+
+            // Stop early if forced mate found cleanly
+            if is_mate_score(best_score) && (31_000 - best_score.abs()) <= depth - 1 && depth >= 4 {
+                break;
+            }
+        }
+
+        if self.nodes > 0 {
+            self.global_nodes.fetch_add(self.nodes, Ordering::Relaxed);
+            self.nodes = 0;
+        }
+
+        SearchResult {
+            best_move,
+            score: best_score,
+            depth: last_depth,
+            nodes: self.global_nodes.load(Ordering::Relaxed),
+            elapsed_ms: self.tm.elapsed_ms(),
+            pv: best_pv,
+        }
+    }
+}
+
+/// Approximate Win/Draw/Loss probabilities (per-mille) from centipawn score.
+fn compute_wdl(score: Score) -> (i32, i32, i32) {
+    if score >= MATE_BOUND {
+        return (1000, 0, 0);
+    }
+    if score <= -MATE_BOUND {
+        return (0, 0, 1000);
+    }
+    let s = score as f64;
+    let w = (1000.0 / (1.0 + (-(s - 95.0) / 100.0).exp())).round() as i32;
+    let l = (1000.0 / (1.0 + ((s + 95.0) / 100.0).exp())).round() as i32;
+    let d = (1000 - w - l).max(0);
+    (w, d, l)
+}
+
+pub fn search(
+    pos: &Position,
+    tt: &mut TranspositionTable,
+    limits: &SearchLimits,
+    opts: &EngineOptions,
+    custom_book: Option<&OpeningBook>,
+    stopped: Arc<AtomicBool>,
+    print_info: bool,
+) -> SearchResult {
+    // Check opening book first when searching under clock/depth match conditions
+    if opts.own_book && limits.depth.is_none() && pos.fullmove <= 16 {
+        let active_book: &OpeningBook = match custom_book {
+            Some(b) => b,
+            None => book::builtin(),
+        };
+        let seed = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos() as u64)
+            .unwrap_or(0x4B52_5956_4558);
+        if let Some(bm) = active_book.probe(pos, seed) {
+            if print_info {
+                println!(
+                    "info depth 1 seldepth 1 score cp 0 nodes 1 nps 1000 hashfull 0 time 1 string book move {}",
+                    bm.to_uci()
+                );
+            }
+            return SearchResult {
+                best_move: bm,
+                score: 0,
+                depth: 0,
+                nodes: 1,
+                elapsed_ms: 1,
+                pv: vec![bm],
+            };
+        }
+    }
+
+    tt.new_search();
+    let max_depth = limits.depth.unwrap_or((MAX_PLY - 2) as Depth).clamp(1, (MAX_PLY - 2) as Depth);
+    let tm = TimeManager::new(pos, limits, opts.move_overhead_ms, stopped.clone());
+    let global_nodes = AtomicU64::new(0);
+    let n_threads = opts.threads.max(1).min(64);
+
+    if n_threads == 1 {
+        let mut worker = Worker::new(pos.clone(), tt, &global_nodes, &tm, opts.contempt, true);
+        return worker.iterative_deepening(max_depth, opts.show_wdl, print_info);
+    }
+
+    // Lazy SMP multi-threaded search
+    let tt_ref: &TranspositionTable = tt;
+    let gn_ref: &AtomicU64 = &global_nodes;
+    let tm_ref: &TimeManager = &tm;
+
+    let result = thread::scope(|scope| {
+        let mut helpers = Vec::with_capacity(n_threads - 1);
+        for tid in 1..n_threads {
+            let p = pos.clone();
+            let contempt = opts.contempt;
+            let helper_depth = (max_depth + (tid % 2) as Depth).min((MAX_PLY - 2) as Depth);
+            helpers.push(scope.spawn(move || {
+                // Slight delay so main thread seeds TT first
+                if tid > 1 {
+                    thread::sleep(Duration::from_millis(1));
+                }
+                let mut w = Worker::new(p, tt_ref, gn_ref, tm_ref, contempt, false);
+                w.iterative_deepening(helper_depth, false, false);
+            }));
+        }
+
+        let mut main_worker = Worker::new(pos.clone(), tt_ref, gn_ref, tm_ref, opts.contempt, true);
+        let res = main_worker.iterative_deepening(max_depth, opts.show_wdl, print_info);
+        stopped.store(true, Ordering::Relaxed);
+        for h in helpers {
+            let _ = h.join();
+        }
+        res
+    });
+
+    result
+}
