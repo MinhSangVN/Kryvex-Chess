@@ -29,6 +29,7 @@ use crate::book::{self, OpeningBook};
 use crate::eval::{evaluate, PawnTable};
 use crate::movegen::{generate_moves, MoveList};
 use crate::movepick::{gen_and_score_quiescence, pick_next, score_all_moves, SearchHeuristics};
+use crate::nnue::{self, Accumulator, NnueNetwork};
 use crate::position::Position;
 use crate::psqt::SEE_VALUE;
 use crate::tt::{is_valid_tt_cutoff, TranspositionTable, BOUND_EXACT, BOUND_LOWER, BOUND_UPPER};
@@ -72,8 +73,10 @@ pub struct EngineOptions {
     pub threads: usize,
     pub move_overhead_ms: u64,
     pub own_book: bool,
+    pub use_nnue: bool,
     pub show_wdl: bool,
     pub book_path: Option<String>,
+    pub eval_file: Option<String>,
     pub contempt: Score,
 }
 
@@ -84,8 +87,10 @@ impl Default for EngineOptions {
             threads: 1,
             move_overhead_ms: 20,
             own_book: true,
+            use_nnue: true,
             show_wdl: false,
             book_path: None,
+            eval_file: None,
             contempt: 0,
         }
     }
@@ -228,6 +233,8 @@ struct Worker<'a> {
     pos: Position,
     tt: &'a TranspositionTable,
     pawn_table: PawnTable,
+    nnue: Option<&'a NnueNetwork>,
+    acc_stack: Vec<Accumulator>,
     h: SearchHeuristics,
     pv: PvTable,
     lmr: [[i32; 64]; 64],
@@ -248,15 +255,26 @@ impl<'a> Worker<'a> {
     fn new(
         pos: Position,
         tt: &'a TranspositionTable,
+        nnue: Option<&'a NnueNetwork>,
         global_nodes: &'a AtomicU64,
         tm: &'a TimeManager,
         contempt: Score,
         is_main: bool,
     ) -> Self {
+        let mut acc_stack = if nnue.is_some() {
+            vec![Accumulator::default(); MAX_PLY + 4]
+        } else {
+            Vec::new()
+        };
+        if let Some(net) = nnue {
+            acc_stack[0].refresh(&pos, net);
+        }
         Worker {
             pos,
             tt,
             pawn_table: PawnTable::default(),
+            nnue,
+            acc_stack,
             h: SearchHeuristics::new(),
             pv: PvTable::new(),
             lmr: build_lmr_table(),
@@ -274,6 +292,34 @@ impl<'a> Worker<'a> {
         }
     }
 
+    #[inline(always)]
+    fn make_move_tracked(&mut self, mv: Move, ply: usize) -> bool {
+        if let Some(net) = self.nnue {
+            // Update child accumulator before mutating board state (zero allocation, ~60ns)
+            let (left, right) = self.acc_stack.split_at_mut(ply + 1);
+            right[0].update_from_move(&left[ply], &self.pos, mv, net);
+        }
+        self.pos.make_move(mv)
+    }
+
+    #[inline(always)]
+    fn make_null_move_tracked(&mut self, ply: usize) {
+        if self.nnue.is_some() {
+            let (left, right) = self.acc_stack.split_at_mut(ply + 1);
+            right[0].values = left[ply].values;
+        }
+        self.pos.make_null_move();
+    }
+
+    #[inline(always)]
+    fn raw_eval(&mut self, ply: usize) -> Score {
+        if let Some(net) = self.nnue {
+            self.acc_stack[ply].evaluate(self.pos.side, net)
+        } else {
+            evaluate(&self.pos, &mut self.pawn_table)
+        }
+    }
+
     #[inline]
     fn check_time(&mut self) -> bool {
         if self.stopped {
@@ -287,8 +333,8 @@ impl<'a> Worker<'a> {
     }
 
     #[inline]
-    fn eval(&mut self) -> Score {
-        let raw = evaluate(&self.pos, &mut self.pawn_table);
+    fn eval(&mut self, ply: usize) -> Score {
+        let raw = self.raw_eval(ply);
         self.h.correct_eval(&self.pos, raw)
     }
 
@@ -307,7 +353,7 @@ impl<'a> Worker<'a> {
         }
 
         if ply >= MAX_PLY - 1 {
-            return self.eval();
+            return self.eval(ply);
         }
         if ply > 0 && self.pos.is_draw() {
             return self.contempt_draw();
@@ -331,7 +377,7 @@ impl<'a> Worker<'a> {
         }
 
         if !in_check {
-            stand_pat = self.eval();
+            stand_pat = self.eval(ply);
             if stand_pat >= beta {
                 return stand_pat;
             }
@@ -371,7 +417,7 @@ impl<'a> Worker<'a> {
                 }
             }
 
-            if !self.pos.make_move(mv) {
+            if !self.make_move_tracked(mv, ply) {
                 continue;
             }
             self.tt.prefetch(self.pos.hash);
@@ -436,7 +482,7 @@ impl<'a> Worker<'a> {
             return 0;
         }
         if ply >= MAX_PLY - 1 {
-            return self.eval();
+            return self.eval(ply);
         }
 
         let is_root = ply == 0;
@@ -498,10 +544,10 @@ impl<'a> Worker<'a> {
             if cached != 0 && cached.abs() < MATE_BOUND {
                 cached
             } else {
-                evaluate(&self.pos, &mut self.pawn_table)
+                self.raw_eval(ply)
             }
         } else {
-            evaluate(&self.pos, &mut self.pawn_table)
+            self.raw_eval(ply)
         };
         let static_eval = if in_check {
             INF
@@ -559,7 +605,7 @@ impl<'a> Worker<'a> {
                 let r = 3 + depth / 3 + ((static_eval - beta) / 185).clamp(0, 3);
                 let prev_info = self.last_move_info[ply];
                 self.last_move_info[ply + 1] = None;
-                self.pos.make_null_move();
+                self.make_null_move_tracked(ply);
                 self.tt.prefetch(self.pos.hash);
                 let null_score =
                     -self.negamax::<false>(depth - 1 - r, -beta, -beta + 1, ply + 1, false, !cut_node);
@@ -596,7 +642,7 @@ impl<'a> Worker<'a> {
                     if !self.pos.see_ge(mv, pc_beta - static_eval) {
                         continue;
                     }
-                    if !self.pos.make_move(mv) {
+                    if !self.make_move_tracked(mv, ply) {
                         continue;
                     }
                     self.tt.prefetch(self.pos.hash);
@@ -709,7 +755,7 @@ impl<'a> Worker<'a> {
                 }
             }
 
-            if !self.pos.make_move(mv) {
+            if !self.make_move_tracked(mv, ply) {
                 continue;
             }
             self.tt.prefetch(self.pos.hash);
@@ -1085,8 +1131,15 @@ pub fn search(
     let global_nodes = AtomicU64::new(0);
     let n_threads = opts.threads.max(1).min(64);
 
+    let nnue_owned: Option<NnueNetwork> = if opts.use_nnue {
+        nnue::active_network()
+    } else {
+        None
+    };
+    let nnue_ref: Option<&NnueNetwork> = nnue_owned.as_ref();
+
     if n_threads == 1 {
-        let mut worker = Worker::new(pos.clone(), tt, &global_nodes, &tm, opts.contempt, true);
+        let mut worker = Worker::new(pos.clone(), tt, nnue_ref, &global_nodes, &tm, opts.contempt, true);
         return worker.iterative_deepening(max_depth, opts.show_wdl, print_info);
     }
 
@@ -1104,12 +1157,12 @@ pub fn search(
                 if tid > 1 {
                     thread::sleep(Duration::from_millis(1));
                 }
-                let mut w = Worker::new(p, tt_ref, gn_ref, tm_ref, contempt, false);
+                let mut w = Worker::new(p, tt_ref, nnue_ref, gn_ref, tm_ref, contempt, false);
                 w.iterative_deepening(helper_depth, false, false);
             }));
         }
 
-        let mut main_worker = Worker::new(pos.clone(), tt_ref, gn_ref, tm_ref, opts.contempt, true);
+        let mut main_worker = Worker::new(pos.clone(), tt_ref, nnue_ref, gn_ref, tm_ref, opts.contempt, true);
         let res = main_worker.iterative_deepening(max_depth, opts.show_wdl, print_info);
         stopped.store(true, Ordering::Relaxed);
         for h in helpers {

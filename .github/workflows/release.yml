@@ -57,6 +57,7 @@ jobs:
         run: |
           mkdir -p dist
           cp "target/${{ matrix.target }}/release/kryvex${{ matrix.ext }}" "dist/${{ matrix.artifact }}${{ matrix.ext }}"
+          cp assets/kryvex.nnue dist/kryvex.nnue
           cp README.md LICENSE dist/
           tar -czf "${{ matrix.artifact }}.tar.gz" -C dist .
       - uses: actions/upload-artifact@v4

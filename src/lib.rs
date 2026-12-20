@@ -5,6 +5,7 @@ pub mod book;
 pub mod eval;
 pub mod movegen;
 pub mod movepick;
+pub mod nnue;
 pub mod position;
 pub mod psqt;
 pub mod search;

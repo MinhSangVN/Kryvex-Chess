@@ -12,7 +12,7 @@ use crate::position::Position;
 use crate::search::{search, EngineOptions, SearchLimits};
 use crate::tt::TranspositionTable;
 
-pub const ENGINE_NAME: &str = "Kryvex 2.0";
+pub const ENGINE_NAME: &str = "Kryvex 3.0";
 pub const ENGINE_AUTHOR: &str = "Kryvex Chess Contributors";
 
 /// Standard benchmark FEN suite covering openings, sharp middlegames, tactics, and endgames.
@@ -91,6 +91,8 @@ pub fn run_uci_loop() {
                 println!("option name Move Overhead type spin default 20 min 0 max 5000");
                 println!("option name OwnBook type check default true");
                 println!("option name BookPath type string default <empty>");
+                println!("option name UseNNUE type check default true");
+                println!("option name EvalFile type string default assets/kryvex.nnue");
                 println!("option name Contempt type spin default 0 min -200 max 200");
                 println!("option name UCI_ShowWDL type check default false");
                 println!("uciok");
@@ -139,8 +141,16 @@ pub fn run_uci_loop() {
             }
             "eval" => {
                 let mut pt = PawnTable::default();
-                let sc = evaluate(&pos, &mut pt);
-                println!("eval (stm): {sc} cp (phase {}/24)", pos.phase);
+                let hce = evaluate(&pos, &mut pt);
+                println!("HCE eval (stm): {hce} cp (phase {}/24)", pos.phase);
+                if let Some(net) = crate::nnue::active_network() {
+                    let mut acc = crate::nnue::Accumulator::default();
+                    acc.refresh(&pos, &net);
+                    let nn = acc.evaluate(pos.side, &net);
+                    println!("NNUE eval (stm): {nn} cp (active: {})", opts.use_nnue);
+                } else {
+                    println!("NNUE eval: <no weights loaded, using HCE>");
+                }
                 let _ = stdout.lock().flush();
             }
             "bench" => {
@@ -221,6 +231,21 @@ fn handle_setoption(
         }
         "ownbook" => {
             opts.own_book = value.eq_ignore_ascii_case("true");
+        }
+        "usennue" => {
+            opts.use_nnue = value.eq_ignore_ascii_case("true");
+        }
+        "evalfile" => {
+            let trimmed = value.trim();
+            if !trimmed.is_empty() && trimmed != "<empty>" {
+                match crate::nnue::load_custom_network(trimmed) {
+                    Ok(()) => {
+                        println!("info string Loaded NNUE weights '{trimmed}'");
+                        opts.eval_file = Some(trimmed.to_string());
+                    }
+                    Err(e) => println!("info string {e}"),
+                }
+            }
         }
         "uci_showwdl" => {
             opts.show_wdl = value.eq_ignore_ascii_case("true");
