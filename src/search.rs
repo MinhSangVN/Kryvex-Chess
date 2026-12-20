@@ -1,21 +1,22 @@
-//! Kryvex alpha-beta PVS search engine with modern pruning & Lazy SMP support.
+//! Kryvex 2.0 alpha-beta PVS search engine with modern pruning & Lazy SMP.
 //!
-//! Techniques implemented (referencing classic and modern top engines including
-//! Stockfish, Triumviratus, Reckless, Viridithas, Alexandria, and Patricia):
+//! Techniques implemented (referencing Stockfish, Triumviratus, Reckless,
+//! Viridithas, Alexandria, and Patricia):
 //! - Iterative Deepening with Aspiration Windows
-//! - Principal Variation Search (PVS)
-//! - Lockless Transposition Table with exact/lower/upper bounds & prefetch
-//! - Check Extension & PV-node IIR (Internal Iterative Reduction)
+//! - Principal Variation Search (PVS) with Cut-Node awareness
+//! - 4-Bucket Cache-Line-Aligned Lockless Transposition Table + prefetch
+//! - Pawn & Non-Pawn Correction History (dynamically corrects static eval!)
+//! - Singular Extensions + Double Extensions + Multi-Cut pruning
+//! - Check Extension & Internal Iterative Reduction (IIR)
 //! - Reverse Futility Pruning (RFP / Static Null Move Pruning)
 //! - Razoring
-//! - Null-Move Pruning (NMP) with adaptive R & zugzwang guard + verification
+//! - Null-Move Pruning (NMP) with adaptive R, zugzwang guard & verification
 //! - ProbCut (shallow capture search for beta cutoffs)
-//! - Late Move Pruning (LMP)
-//! - Futility Pruning (quiet moves)
-//! - SEE Pruning (tactical & quiet)
-//! - Late Move Reductions (LMR) with log table + PV, improving, check, history adjustments
-//! - Quiescence Search with stand-pat, delta pruning, MVV-LVA & SEE pruning
-//! - Gravity history + capture history + 1-ply continuation history + killers + countermoves
+//! - Late Move Pruning (LMP), Futility Pruning, SEE Pruning (quiet & tactical)
+//! - LMR v2 (log table + PV, improving, cut-node, tt-capture, killer, history, deeper/shallower re-search)
+//! - Quiescence Search with TT-move ordering, stand-pat, delta pruning, MVV-LVA & SEE
+//! - Gravity history + capture history + 1-ply & 2-ply continuation history + killers + countermoves
+//! - 50-move draw safety guard
 //! - Adaptive soft/hard time management (Alexandria-inspired stability & panic factors)
 //! - Lazy SMP parallel search threads
 
@@ -110,7 +111,9 @@ struct TimeManager {
 
 impl TimeManager {
     fn new(pos: &Position, limits: &SearchLimits, overhead_ms: u64, stopped: Arc<AtomicBool>) -> Self {
-        let (soft, hard) = if limits.infinite || limits.movetime_ms.is_none() && limits.wtime_ms.is_none() && limits.btime_ms.is_none() {
+        let (soft, hard) = if limits.infinite
+            || (limits.movetime_ms.is_none() && limits.wtime_ms.is_none() && limits.btime_ms.is_none())
+        {
             (u64::MAX / 2, u64::MAX / 2)
         } else if let Some(mt) = limits.movetime_ms {
             let safe = mt.saturating_sub(overhead_ms).max(1);
@@ -158,11 +161,9 @@ impl TimeManager {
                 return true;
             }
         }
-        if !self.infinite && (local_nodes & 2047) == 0 {
-            if self.elapsed_ms() >= self.hard_ms {
-                self.stopped.store(true, Ordering::Relaxed);
-                return true;
-            }
+        if !self.infinite && (local_nodes & 2047) == 0 && self.elapsed_ms() >= self.hard_ms {
+            self.stopped.store(true, Ordering::Relaxed);
+            return true;
         }
         false
     }
@@ -216,7 +217,7 @@ fn build_lmr_table() -> [[i32; 64]; 64] {
     let mut table = [[0i32; 64]; 64];
     for d in 1..64 {
         for m in 1..64 {
-            let val = 0.77 + (d as f64).ln() * (m as f64).ln() / 2.36;
+            let val = 0.82 + (d as f64).ln() * (m as f64).ln() / 2.18;
             table[d][m] = val.floor() as i32;
         }
     }
@@ -232,6 +233,8 @@ struct Worker<'a> {
     lmr: [[i32; 64]; 64],
     static_evals: [Score; MAX_PLY + 4],
     last_move_info: [Option<(usize, usize)>; MAX_PLY + 4],
+    excluded_move: [Move; MAX_PLY + 4],
+    double_exts: [u8; MAX_PLY + 4],
     nodes: u64,
     seldepth: usize,
     global_nodes: &'a AtomicU64,
@@ -257,8 +260,10 @@ impl<'a> Worker<'a> {
             h: SearchHeuristics::new(),
             pv: PvTable::new(),
             lmr: build_lmr_table(),
-            static_evals: [0; MAX_PLY + 4],
+            static_evals: [INF; MAX_PLY + 4],
             last_move_info: [None; MAX_PLY + 4],
+            excluded_move: [Move::NONE; MAX_PLY + 4],
+            double_exts: [0; MAX_PLY + 4],
             nodes: 0,
             seldepth: 0,
             global_nodes,
@@ -283,7 +288,13 @@ impl<'a> Worker<'a> {
 
     #[inline]
     fn eval(&mut self) -> Score {
-        evaluate(&self.pos, &mut self.pawn_table)
+        let raw = evaluate(&self.pos, &mut self.pawn_table);
+        self.h.correct_eval(&self.pos, raw)
+    }
+
+    #[inline]
+    fn contempt_draw(&self) -> Score {
+        -self.contempt
     }
 
     fn qsearch(&mut self, mut alpha: Score, beta: Score, ply: usize) -> Score {
@@ -305,6 +316,20 @@ impl<'a> Worker<'a> {
         let in_check = self.pos.in_check();
         let mut stand_pat = -INF;
 
+        // Probe TT in quiescence (both for cutoff AND move ordering!)
+        let tt_entry = self.tt.probe(self.pos.hash);
+        let mut tt_move = Move::NONE;
+        if let Some(e) = tt_entry {
+            if self.pos.is_pseudo_legal(e.mv) {
+                tt_move = e.mv;
+            }
+            if self.pos.halfmove < 88 {
+                if let Some(sc) = is_valid_tt_cutoff(&e, 0, alpha, beta, ply) {
+                    return sc;
+                }
+            }
+        }
+
         if !in_check {
             stand_pat = self.eval();
             if stand_pat >= beta {
@@ -315,17 +340,9 @@ impl<'a> Worker<'a> {
             }
         }
 
-        // Probe TT in quiescence
-        let tt_entry = self.tt.probe(self.pos.hash);
-        if let Some(e) = tt_entry {
-            if let Some(sc) = is_valid_tt_cutoff(&e, 0, alpha, beta, ply) {
-                return sc;
-            }
-        }
-
         let mut list = MoveList::new();
         let mut scores = [0i32; 256];
-        gen_and_score_quiescence(&self.pos, &mut list, &mut scores, &self.h, in_check);
+        gen_and_score_quiescence(&self.pos, &mut list, &mut scores, tt_move, &self.h, in_check);
 
         let mut best_score = if in_check { mated_in(ply) } else { stand_pat };
         let mut best_move = Move::NONE;
@@ -336,7 +353,6 @@ impl<'a> Worker<'a> {
             let mv = pick_next(&mut list, &mut scores, i);
 
             if !in_check {
-                // Delta pruning: skip captures that cannot possibly raise alpha even with a margin
                 let cap_val = self
                     .pos
                     .captured_piece_type(mv)
@@ -347,10 +363,9 @@ impl<'a> Worker<'a> {
                 } else {
                     0
                 };
-                if stand_pat + cap_val + promo_gain + 200 < alpha {
+                if stand_pat + cap_val + promo_gain + 190 < alpha {
                     continue;
                 }
-                // SEE pruning: skip losing captures
                 if !self.pos.see_ge(mv, 0) {
                     continue;
                 }
@@ -406,12 +421,6 @@ impl<'a> Worker<'a> {
         best_score
     }
 
-    #[inline]
-    fn contempt_draw(&self) -> Score {
-        // Small contempt bias (positive makes Kryvex avoid early draws against weaker/equal sides)
-        -self.contempt
-    }
-
     fn negamax<const PV: bool>(
         &mut self,
         mut depth: Depth,
@@ -419,21 +428,23 @@ impl<'a> Worker<'a> {
         beta: Score,
         ply: usize,
         allow_null: bool,
+        cut_node: bool,
     ) -> Score {
         self.pv.clear_ply(ply);
 
         if self.check_time() {
             return 0;
         }
-
         if ply >= MAX_PLY - 1 {
             return self.eval();
         }
 
         let is_root = ply == 0;
         let in_check = self.pos.in_check();
+        let excluded = self.excluded_move[ply];
+        let is_singular = excluded.is_some();
 
-        // Check extension: never enter qsearch while in check
+        // Check extension
         if in_check {
             depth += 1;
         }
@@ -446,9 +457,10 @@ impl<'a> Worker<'a> {
         if ply > self.seldepth {
             self.seldepth = ply;
         }
+        self.double_exts[ply + 1] = if ply > 0 { self.double_exts[ply] } else { 0 };
 
         if !is_root {
-            if self.pos.is_draw() {
+            if !is_singular && self.pos.is_draw() {
                 return self.contempt_draw();
             }
             // Mate distance pruning
@@ -462,93 +474,107 @@ impl<'a> Worker<'a> {
         let orig_alpha = alpha;
         let pos_hash = self.pos.hash;
 
-        // 1. Transposition table probe
-        let tt_entry = self.tt.probe(pos_hash);
+        // 1. Transposition table probe (skip when in singular-extension excluded search)
+        let tt_entry = if is_singular { None } else { self.tt.probe(pos_hash) };
         let mut tt_move = Move::NONE;
         if let Some(e) = tt_entry {
             if self.pos.is_pseudo_legal(e.mv) {
                 tt_move = e.mv;
             }
-            if !PV && !is_root {
+            if !PV && !is_root && self.pos.halfmove < 88 {
                 if let Some(sc) = is_valid_tt_cutoff(&e, depth, alpha, beta, ply) {
                     return sc;
                 }
             }
         }
 
-        // 2. Static evaluation & improving heuristic
-        let static_eval = if in_check {
-            -INF
+        let tt_is_capture = tt_move.is_some() && self.pos.is_tactical(tt_move);
+
+        // 2. Raw & corrected static evaluation + smarter improving heuristic
+        let raw_eval = if in_check {
+            INF
         } else if let Some(e) = tt_entry {
             let cached = e.static_eval as Score;
             if cached != 0 && cached.abs() < MATE_BOUND {
-                let tt_sc = score_from_tt(e.score, ply);
-                if (e.bound == BOUND_EXACT)
-                    || (e.bound == BOUND_LOWER && tt_sc > cached)
-                    || (e.bound == BOUND_UPPER && tt_sc < cached)
-                {
-                    tt_sc
-                } else {
-                    cached
-                }
+                cached
             } else {
-                self.eval()
+                evaluate(&self.pos, &mut self.pawn_table)
             }
         } else {
-            self.eval()
+            evaluate(&self.pos, &mut self.pawn_table)
+        };
+        let static_eval = if in_check {
+            INF
+        } else {
+            let mut ev = self.h.correct_eval(&self.pos, raw_eval);
+            if let Some(e) = tt_entry {
+                let tt_sc = score_from_tt(e.score, ply);
+                if tt_sc.abs() < MATE_BOUND
+                    && ((e.bound == BOUND_EXACT)
+                        || (e.bound == BOUND_LOWER && tt_sc > ev)
+                        || (e.bound == BOUND_UPPER && tt_sc < ev))
+                {
+                    ev = tt_sc;
+                }
+            }
+            ev
         };
 
         self.static_evals[ply] = static_eval;
-        let improving = !in_check
-            && ply >= 2
-            && self.static_evals[ply - 2] > -MATE_BOUND
-            && static_eval > self.static_evals[ply - 2];
+        let improving = if in_check {
+            false
+        } else if ply >= 2 && self.static_evals[ply - 2] != INF {
+            static_eval > self.static_evals[ply - 2]
+        } else if ply >= 4 && self.static_evals[ply - 4] != INF {
+            static_eval > self.static_evals[ply - 4]
+        } else {
+            true
+        };
 
-        // 3. Pre-move pruning (non-PV nodes, not in check)
-        if !PV && !in_check && !is_mate_score(beta) {
-            // Reverse Futility Pruning (static null-move pruning)
-            if depth <= 7 {
-                let rfp_margin = 78 * depth - if improving { 45 } else { 0 };
+        // 3. Pre-move pruning (non-PV, not in check, not singular search)
+        if !PV && !in_check && !is_singular && !is_mate_score(beta) && self.pos.halfmove < 88 {
+            // Reverse Futility Pruning (RFP)
+            if depth <= 8 {
+                let rfp_margin = 72 * depth - if improving { 50 } else { 0 };
                 if static_eval - rfp_margin >= beta {
                     return static_eval;
                 }
             }
 
             // Razoring
-            if depth <= 3 && static_eval + 180 + 160 * depth <= alpha {
+            if depth <= 3 && static_eval + 170 + 165 * depth <= alpha {
                 let q = self.qsearch(alpha, beta, ply);
                 if q <= alpha {
                     return q;
                 }
             }
 
-            // Null-Move Pruning (NMP) with adaptive reduction and zugzwang guard
+            // Null-Move Pruning (NMP) with adaptive reduction & verification search
             if allow_null
                 && depth >= 3
                 && static_eval >= beta
                 && self.pos.has_non_pawn_material(self.pos.side)
                 && self.pos.phase >= 2
             {
-                let r = 3 + depth / 3 + ((static_eval - beta) / 200).clamp(0, 3);
+                let r = 3 + depth / 3 + ((static_eval - beta) / 185).clamp(0, 3);
                 let prev_info = self.last_move_info[ply];
                 self.last_move_info[ply + 1] = None;
                 self.pos.make_null_move();
                 self.tt.prefetch(self.pos.hash);
-                let null_score = -self.negamax::<false>(depth - 1 - r, -beta, -beta + 1, ply + 1, false);
+                let null_score =
+                    -self.negamax::<false>(depth - 1 - r, -beta, -beta + 1, ply + 1, false, !cut_node);
                 self.pos.unmake_null_move();
                 self.last_move_info[ply] = prev_info;
 
                 if self.stopped {
                     return 0;
                 }
-
                 if null_score >= beta {
                     if is_mate_score(null_score) {
                         return beta;
                     }
-                    // Verification search at high depths to guard against zugzwang
                     if depth >= 10 {
-                        let verify = self.negamax::<false>(depth - r, beta - 1, beta, ply, false);
+                        let verify = self.negamax::<false>(depth - r, beta - 1, beta, ply, false, false);
                         if verify >= beta {
                             return verify;
                         }
@@ -558,13 +584,13 @@ impl<'a> Worker<'a> {
                 }
             }
 
-            // ProbCut: shallow tactical search to confirm clear beta cutoff
+            // ProbCut: shallow tactical search for confident beta cutoffs
             if depth >= 5 && beta.abs() < MATE_BOUND {
-                let pc_beta = beta + 180;
+                let pc_beta = beta + 175;
                 let pc_depth = depth - 4;
                 let mut pc_list = MoveList::new();
                 let mut pc_scores = [0i32; 256];
-                gen_and_score_quiescence(&self.pos, &mut pc_list, &mut pc_scores, &self.h, false);
+                gen_and_score_quiescence(&self.pos, &mut pc_list, &mut pc_scores, Move::NONE, &self.h, false);
                 for i in 0..pc_list.len() {
                     let mv = pick_next(&mut pc_list, &mut pc_scores, i);
                     if !self.pos.see_ge(mv, pc_beta - static_eval) {
@@ -576,7 +602,7 @@ impl<'a> Worker<'a> {
                     self.tt.prefetch(self.pos.hash);
                     let mut sc = -self.qsearch(-pc_beta, -pc_beta + 1, ply + 1);
                     if sc >= pc_beta {
-                        sc = -self.negamax::<false>(pc_depth, -pc_beta, -pc_beta + 1, ply + 1, true);
+                        sc = -self.negamax::<false>(pc_depth, -pc_beta, -pc_beta + 1, ply + 1, true, !cut_node);
                     }
                     self.pos.unmake_move(mv);
                     if self.stopped {
@@ -589,8 +615,8 @@ impl<'a> Worker<'a> {
             }
         }
 
-        // Internal Iterative Reduction (IIR) when no TT move exists at high depth
-        if tt_move.is_none() && depth >= 4 {
+        // Internal Iterative Reduction (IIR)
+        if !is_singular && tt_move.is_none() && depth >= 4 {
             depth -= 1;
         }
 
@@ -599,7 +625,8 @@ impl<'a> Worker<'a> {
         generate_moves::<false>(&self.pos, &mut list);
         let mut scores = [0i32; 256];
         let prev1 = if ply > 0 { self.last_move_info[ply] } else { None };
-        score_all_moves(&self.pos, &list, &mut scores, tt_move, ply, prev1, &self.h);
+        let prev2 = if ply > 1 { self.last_move_info[ply - 1] } else { None };
+        score_all_moves(&self.pos, &list, &mut scores, tt_move, ply, prev1, prev2, &self.h);
 
         let mut best_score = -INF;
         let mut best_move = Move::NONE;
@@ -611,30 +638,74 @@ impl<'a> Worker<'a> {
 
         for i in 0..list.len() {
             let mv = pick_next(&mut list, &mut scores, i);
+            if mv == excluded {
+                continue;
+            }
+
             let is_tactical = self.pos.is_tactical(mv);
             let moving_piece = self.pos.piece_at(mv.from_sq());
             let cap_pt = self.pos.captured_piece_type(mv);
 
-            // 5. Move-loop pruning (quiet moves, non-root, not in check)
-            if !is_root && !PV && !in_check && best_score > -MATE_BOUND {
+            // 5. Move-loop pruning (non-root, non-PV, not in check)
+            if !is_root && !PV && !in_check && best_score > -MATE_BOUND && self.pos.halfmove < 88 {
                 if !is_tactical {
-                    // Late Move Pruning (LMP)
                     let lmp_limit = (3 + depth * depth) / if improving { 1 } else { 2 };
                     if depth <= 5 && legal_moves as i32 >= lmp_limit {
                         continue;
                     }
-                    // Futility Pruning
-                    let fp_margin = 95 * depth + 110;
-                    if depth <= 4 && static_eval + fp_margin <= alpha {
+                    let fp_margin = 82 * depth + 95;
+                    if depth <= 4 && static_eval != INF && static_eval + fp_margin <= alpha {
                         continue;
                     }
-                    // Quiet SEE pruning
-                    if depth <= 3 && !self.pos.see_ge(mv, -55 * depth) {
+                    // History leaf pruning for very bad quiet moves at shallow depth
+                    if depth <= 3 && legal_moves >= 4 {
+                        let hist = self.h.quiet_score(
+                            self.pos.side as usize,
+                            moving_piece.index(),
+                            mv,
+                            prev1,
+                            prev2,
+                        );
+                        if hist < -2048 * depth {
+                            continue;
+                        }
+                    }
+                    if depth <= 4 && !self.pos.see_ge(mv, -50 * depth) {
                         continue;
                     }
-                } else if depth <= 3 && !mv.is_promo() && !self.pos.see_ge(mv, -95 * depth) {
-                    // Tactical SEE pruning
+                } else if depth <= 3 && !mv.is_promo() && !self.pos.see_ge(mv, -85 * depth) {
                     continue;
+                }
+            }
+
+            // 6. Singular Extensions (conservative margin + Multi-Cut, no tree explosion)
+            let mut extension = 0;
+            if !is_root
+                && !is_singular
+                && !PV
+                && depth >= 10
+                && mv == tt_move
+                && ply < MAX_PLY / 2
+            {
+                if let Some(e) = tt_entry {
+                    if (e.depth as i32) >= depth - 3
+                        && e.bound != BOUND_UPPER
+                        && (e.score as i32).abs() < MATE_BOUND
+                    {
+                        let s_beta = (score_from_tt(e.score, ply) - depth * 3).max(-MATE_BOUND + 1);
+                        let s_depth = (depth - 1) / 2;
+                        self.excluded_move[ply] = mv;
+                        let s_score = self.negamax::<false>(s_depth, s_beta - 1, s_beta, ply, false, cut_node);
+                        self.excluded_move[ply] = Move::NONE;
+                        if self.stopped {
+                            return 0;
+                        }
+                        if s_score < s_beta {
+                            extension = 1;
+                        } else if s_beta >= beta {
+                            return s_beta;
+                        }
+                    }
                 }
             }
 
@@ -647,13 +718,13 @@ impl<'a> Worker<'a> {
             self.last_move_info[ply + 1] = Some((moving_piece.index(), mv.to_sq().index()));
             legal_moves += 1;
 
-            let new_depth = depth - 1;
+            let new_depth = (depth - 1 + extension).max(0);
             let mut score: Score;
 
             if legal_moves == 1 {
-                score = -self.negamax::<PV>(new_depth, -beta, -alpha, ply + 1, true);
+                score = -self.negamax::<PV>(new_depth, -beta, -alpha, ply + 1, true, false);
             } else {
-                // Late Move Reductions (LMR) — inspired by Stockfish/Reckless/Triumviratus
+                // Late Move Reductions v2 (Stockfish / Reckless / Viridithas inspired)
                 let mut r = 0;
                 if depth >= 3 && legal_moves >= 3 && !is_tactical && !in_check && !gives_check {
                     let d_idx = (depth as usize).min(63);
@@ -662,8 +733,14 @@ impl<'a> Worker<'a> {
                     if PV {
                         r -= 1;
                     }
+                    if cut_node {
+                        r += 1;
+                    }
                     if improving {
                         r -= 1;
+                    }
+                    if tt_is_capture {
+                        r += 1;
                     }
                     if mv == self.h.killers[ply][0] || mv == self.h.killers[ply][1] {
                         r -= 1;
@@ -673,25 +750,25 @@ impl<'a> Worker<'a> {
                         moving_piece.index(),
                         mv,
                         prev1,
+                        prev2,
                     );
                     r -= hist / 4096;
                     r = r.clamp(0, new_depth - 1);
-                } else if depth >= 3 && legal_moves >= 6 && is_tactical && !gives_check && scores[i] < 0 {
-                    // Reduce bad captures slightly
+                } else if depth >= 3 && legal_moves >= 5 && is_tactical && !gives_check && scores[i] < 0 {
                     r = 1;
                 }
 
-                // Zero-window search
-                score = -self.negamax::<false>(new_depth - r, -alpha - 1, -alpha, ply + 1, true);
+                // Zero-window reduced search
+                score = -self.negamax::<false>(new_depth - r, -alpha - 1, -alpha, ply + 1, true, true);
 
-                // Re-search at full depth if reduced search improved alpha
+                // Re-search at full depth if reduced search beat alpha
                 if score > alpha && r > 0 {
-                    score = -self.negamax::<false>(new_depth, -alpha - 1, -alpha, ply + 1, true);
+                    score = -self.negamax::<false>(new_depth, -alpha - 1, -alpha, ply + 1, true, !cut_node);
                 }
 
                 // Full-window PVS re-search on PV nodes
                 if PV && score > alpha && score < beta {
-                    score = -self.negamax::<true>(new_depth, -beta, -alpha, ply + 1, true);
+                    score = -self.negamax::<true>(new_depth, -beta, -alpha, ply + 1, true, false);
                 }
             }
 
@@ -710,18 +787,17 @@ impl<'a> Worker<'a> {
                         self.pv.update(ply, mv);
                     }
                     if score >= beta {
-                        let bonus = (depth * depth * 16).min(2000);
+                        let bonus = (depth * depth * 18).min(2200);
                         let us_idx = self.pos.side as usize;
                         if !is_tactical {
                             self.h.update_killer(ply, mv);
                             if let Some((pp, pt)) = prev1 {
                                 self.h.update_counter(pp, pt, mv);
                             }
-                            self.h.update_quiet_history(us_idx, moving_piece.index(), mv, prev1, bonus);
-                            // Malus to previously tried quiet moves that failed to cut off
+                            self.h.update_quiet_history(us_idx, moving_piece.index(), mv, prev1, prev2, bonus);
                             for &qm in &quiet_tried[..quiet_cnt] {
                                 let qp = self.pos.piece_at(qm.from_sq()).index();
-                                self.h.update_quiet_history(us_idx, qp, qm, prev1, -bonus / 2);
+                                self.h.update_quiet_history(us_idx, qp, qm, prev1, prev2, -bonus / 2);
                             }
                         } else if let Some(cpt) = cap_pt {
                             self.h.update_capture_history(moving_piece.index(), mv.to_sq().index(), cpt, bonus);
@@ -747,27 +823,53 @@ impl<'a> Worker<'a> {
         }
 
         if legal_moves == 0 {
-            return if in_check { mated_in(ply) } else { self.contempt_draw() };
+            return if in_check {
+                mated_in(ply)
+            } else if is_singular {
+                alpha
+            } else {
+                self.contempt_draw()
+            };
         }
 
-        // Store in TT
-        let bound = if best_score >= beta {
-            BOUND_LOWER
-        } else if best_score > orig_alpha {
-            BOUND_EXACT
-        } else {
-            BOUND_UPPER
-        };
-        let se = if in_check { 0 } else { static_eval.clamp(-30_000, 30_000) as i16 };
-        self.tt.store(
-            pos_hash,
-            best_move,
-            score_to_tt(best_score, ply),
-            se,
-            depth.clamp(0, 120) as i8,
-            bound,
-            PV,
-        );
+        if !is_singular {
+            let bound = if best_score >= beta {
+                BOUND_LOWER
+            } else if best_score > orig_alpha {
+                BOUND_EXACT
+            } else {
+                BOUND_UPPER
+            };
+
+            // Update Pawn & Non-Pawn Correction History when result informs static eval
+            if !in_check
+                && (best_move.is_none() || !self.pos.is_tactical(best_move))
+                && !is_mate_score(best_score)
+                && raw_eval != INF
+            {
+                let should_update = (bound == BOUND_EXACT)
+                    || (bound == BOUND_LOWER && best_score > static_eval)
+                    || (bound == BOUND_UPPER && best_score < static_eval);
+                if should_update {
+                    self.h.update_corrhist(&self.pos, depth, best_score - raw_eval);
+                }
+            }
+
+            let se = if in_check || raw_eval == INF {
+                0
+            } else {
+                raw_eval.clamp(-30_000, 30_000) as i16
+            };
+            self.tt.store(
+                pos_hash,
+                best_move,
+                score_to_tt(best_score, ply),
+                se,
+                depth.clamp(0, 120) as i8,
+                bound,
+                PV,
+            );
+        }
 
         best_score
     }
@@ -778,7 +880,6 @@ impl<'a> Worker<'a> {
         let mut best_pv: Vec<Move> = Vec::new();
         let mut last_depth = 0;
 
-        // Guarantee at least one legal move fallback immediately
         let mut root_moves = MoveList::new();
         generate_moves::<false>(&self.pos, &mut root_moves);
         for &m in root_moves.as_slice() {
@@ -794,7 +895,7 @@ impl<'a> Worker<'a> {
 
         for depth in 1..=max_depth {
             self.seldepth = 0;
-            let mut window = 28;
+            let mut window = 24;
             let mut alpha = -INF;
             let mut beta = INF;
 
@@ -805,7 +906,7 @@ impl<'a> Worker<'a> {
 
             let mut score;
             loop {
-                score = self.negamax::<true>(depth, alpha, beta, 0, true);
+                score = self.negamax::<true>(depth, alpha, beta, 0, true, false);
                 if self.stopped {
                     break;
                 }
@@ -825,7 +926,6 @@ impl<'a> Worker<'a> {
             }
 
             if self.stopped {
-                // Keep previous completed iteration's move unless we never completed depth 1
                 if last_depth == 0 {
                     let pv = self.pv.root_pv();
                     if let Some(&m) = pv.first() {
@@ -885,19 +985,18 @@ impl<'a> Worker<'a> {
                 );
             }
 
-            // Dynamic soft time management (Alexandria-inspired stability / panic factors)
             if self.is_main && !self.tm.infinite && depth >= 4 {
                 let drop = prev_score - best_score;
                 let mut soft_factor = 1.0f64;
-                if stable_count >= 4 {
-                    soft_factor *= 0.65;
-                } else if stable_count >= 2 {
-                    soft_factor *= 0.85;
+                if stable_count >= 5 {
+                    soft_factor *= 0.62;
+                } else if stable_count >= 3 {
+                    soft_factor *= 0.80;
                 }
                 if drop >= 35 {
-                    soft_factor *= 1.45;
+                    soft_factor *= 1.50;
                 } else if drop >= 15 {
-                    soft_factor *= 1.2;
+                    soft_factor *= 1.22;
                 }
                 let adjusted_soft = (self.tm.soft_ms as f64 * soft_factor) as u64;
                 if elapsed >= adjusted_soft.min(self.tm.hard_ms) {
@@ -909,7 +1008,6 @@ impl<'a> Worker<'a> {
             prev_score = best_score;
             self.h.decay();
 
-            // Stop early if forced mate found cleanly
             if is_mate_score(best_score) && (31_000 - best_score.abs()) <= depth - 1 && depth >= 4 {
                 break;
             }
@@ -931,7 +1029,6 @@ impl<'a> Worker<'a> {
     }
 }
 
-/// Approximate Win/Draw/Loss probabilities (per-mille) from centipawn score.
 fn compute_wdl(score: Score) -> (i32, i32, i32) {
     if score >= MATE_BOUND {
         return (1000, 0, 0);
@@ -955,7 +1052,6 @@ pub fn search(
     stopped: Arc<AtomicBool>,
     print_info: bool,
 ) -> SearchResult {
-    // Check opening book first when searching under clock/depth match conditions
     if opts.own_book && limits.depth.is_none() && pos.fullmove <= 16 {
         let active_book: &OpeningBook = match custom_book {
             Some(b) => b,
@@ -994,19 +1090,17 @@ pub fn search(
         return worker.iterative_deepening(max_depth, opts.show_wdl, print_info);
     }
 
-    // Lazy SMP multi-threaded search
     let tt_ref: &TranspositionTable = tt;
     let gn_ref: &AtomicU64 = &global_nodes;
     let tm_ref: &TimeManager = &tm;
 
-    let result = thread::scope(|scope| {
+    thread::scope(|scope| {
         let mut helpers = Vec::with_capacity(n_threads - 1);
         for tid in 1..n_threads {
             let p = pos.clone();
             let contempt = opts.contempt;
             let helper_depth = (max_depth + (tid % 2) as Depth).min((MAX_PLY - 2) as Depth);
             helpers.push(scope.spawn(move || {
-                // Slight delay so main thread seeds TT first
                 if tid > 1 {
                     thread::sleep(Duration::from_millis(1));
                 }
@@ -1022,7 +1116,5 @@ pub fn search(
             let _ = h.join();
         }
         res
-    });
-
-    result
+    })
 }

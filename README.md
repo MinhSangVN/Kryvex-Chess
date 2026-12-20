@@ -24,7 +24,7 @@
 
 Its search and evaluation design draws conceptual inspiration from classic chess-programming literature and leading open-source engines tracked on the [CCRL 40/15 Rating List](https://computerchess.org.uk/4040/index.html) — including **Stockfish 19**, **Triumviratus**, **Reckless**, **Patricia**, **Pawnocchio**, **Viridithas**, and **Alexandria** — while remaining a 100% independent, clean-room Rust implementation.
 
-> **Transparency Note:** Kryvex 1.0 uses a fast classical tapered evaluation (PeSTO + pawn hash + positional terms) rather than a pre-trained neural network downloaded from another engine. As shown in our [5-Game Match vs Stockfish 19](#5-game-match-vs-stockfish-19) below, Stockfish 19's SFNNv16 NNUE still wins decisively (`5–0`). All match logs, PGNs, and the 9:16 showcase video are 100% real and unedited.
+> **Transparency Note:** Kryvex 2.0 uses a fast classical tapered evaluation (PeSTO + pawn hash + eval cache + tiered pawn threats + dynamic correction history) rather than a pre-trained neural network downloaded from another engine. As shown in our [Matches & Benchmarks](#kryvex-20-benchmarks--stockfish-19-results) below, Kryvex 2.0 reaches **~2550–2650 Elo** ballpark in a small 8-game calibration vs Stockfish 19 (`UCI_LimitStrength`, scoring **6.0/8.0** and checkmating SF19-2600 in 36 moves), while full uncapped Stockfish 19's SFNNv16 NNUE still wins decisively (`5–0`). All match logs, PGNs, and the 9:16 showcase video are 100% real and unedited.
 
 ---
 
@@ -39,27 +39,31 @@ Its search and evaluation design draws conceptual inspiration from classic chess
 
 ### Search (`src/search.rs`)
 - **Iterative Deepening** with adaptive **Aspiration Windows**.
-- **Principal Variation Search (PVS)** with mate-distance pruning.
-- **Lockless Generation-Aware Transposition Table** (XOR-keyed atomic 16-byte slots, prefetch hint, `hashfull` reporting).
-- **Check Extensions** and **Internal Iterative Reductions (IIR)**.
+- **Principal Variation Search (PVS)** with **Cut-Node awareness** and mate-distance pruning.
+- **2-Bucket Cache-Aligned Lockless Transposition Table** (`32-byte` clusters, XOR-keyed atomic slots, prefetch hint, depth/age/PV replacement, `hashfull` reporting).
+- **Pawn & Non-Pawn Correction History** (`pawn_corrhist`, `minor_corrhist`) that dynamically corrects static eval residuals during search.
+- **Conservative Singular Extensions + Multi-Cut**, **Check Extensions**, and **Internal Iterative Reductions (IIR)**.
 - **Reverse Futility Pruning (RFP)** and **Razoring**.
 - **Null-Move Pruning (NMP)** with adaptive reduction `R`, zugzwang guard, and high-depth verification search.
 - **ProbCut** shallow capture cutoffs.
-- **Late Move Pruning (LMP)**, **Futility Pruning**, and **SEE Pruning** (quiet & tactical).
-- **Late Move Reductions (LMR)** with logarithmic base table adjusted by PV, improving flag, killers, and history score.
-- **Quiescence Search** with stand-pat, delta pruning, MVV-LVA, and SEE filtering.
-- **Staged Move Ordering**: TT move &rarr; Good captures (MVV-LVA + capture history + SEE) &rarr; Killers &rarr; Countermove &rarr; Quiets (butterfly + 1-ply continuation history with gravity updates) &rarr; Bad captures.
+- **Late Move Pruning (LMP)**, **Futility Pruning**, **History Leaf Pruning**, and **SEE Pruning** (quiet & tactical).
+- **LMR v2** with tuned logarithmic base table adjusted by PV, cut-node, improving flag (`ply-2` / `ply-4` fallback), TT-capture flag, killers, and 1-ply/2-ply continuation history.
+- **Quiescence Search** with TT-move probe & ordering, stand-pat, delta pruning, MVV-LVA, and SEE filtering.
+- **50-Move Draw Safety Guard** (`halfmove < 88`) preventing false cutoffs near draw limits.
+- **Staged Move Ordering**: TT move &rarr; Good captures (MVV-LVA + capture history + SEE) &rarr; Killers &rarr; Countermove &rarr; Quiets (butterfly + 1-ply & 2-ply continuation history with gravity updates) &rarr; Bad captures.
 - **Adaptive Soft/Hard Time Management** (stability and score-drop panic factors).
 - **Lazy SMP** multi-threading via the UCI `Threads` option.
 - Native **WDL reporting** (`UCI_ShowWDL`).
 
 ### Evaluation (`src/eval.rs`)
 - Tapered **PeSTO** middlegame/endgame piece values and piece-square tables.
+- **16K-entry Per-Worker Eval Cache** eliminating redundant evaluations across transpositions and re-searches.
 - **Pawn Hash Table** caching isolated, doubled, backward, **phalanx**, **connected pawn-pair**, candidate passer, and passed-pawn geometry.
+- **Tiered Pawn-Attack Threats** differentiating minor, rook, and queen threats at zero extra bitboard pass cost.
 - **Safe Piece Mobility** excluding squares attacked by enemy pawns.
 - **Bishop Pair**, bad-bishop color-complex penalty, knight/bishop outposts, trapped-bishop detection.
 - **Rook evaluation**: open/semi-open files, 7th rank, connected rooks, Tarrasch rule (behind passed pawns).
-- **King Safety**: pawn shield, pawn storm, open files near king, and quadratic attacker-zone danger table.
+- **King Safety**: pawn shield, pawn storm, **uncastled center-king penalty**, open files near king, and quadratic attacker-zone danger table.
 - **Middlegame Space Advantage**.
 - **Passed Pawns**: rank curve, free-advance bonus, king-proximity scaling, and unstoppable-passer rule.
 - **Endgame Scaling** for drawish opposite-colored bishop endings.
@@ -130,12 +134,51 @@ When a version tag (`v*`) is pushed, GitHub Actions (`.github/workflows/release.
 
 ---
 
-## 5-Game Match vs Stockfish 19
+## Kryvex 2.0 Benchmarks & Stockfish 19 Results
 
-We ran a **real, fair, unedited 5-game match** between **Kryvex 1.0** (native Rust release, classical HCE + built-in GM book) and **Stockfish 19** (`sf_19` / `stockfish@19.0.2` WASM full SFNNv16 NNUE `nn-1a298aa575a0.nnue`).
+### Standalone Speedup (Kryvex 1.0 → Kryvex 2.0)
 
-- **Time Control:** `500 ms` per move (`go movetime 500`)
-- **Hardware / Settings:** `Threads=1`, `Hash=64 MB` per engine, alternating colors
+| Benchmark | Kryvex 1.0 | Kryvex 2.0 | Improvement |
+|---|---|---|---|
+| `bench 10` | 328 ms / 484,946 nodes (1.48M NPS) | **184 ms / 326,401 nodes (1.77M NPS)** | **1.78× faster** (−32.7% nodes) |
+| `bench 12` | 800 ms / 1,375,054 nodes (1.72M NPS) | **662 ms / 1,112,287 nodes (1.68M NPS)** | **1.21× faster** (−19.1% nodes) |
+| Avg vs SF19 (`500ms/m`) | d15.2 / 1.71M NPS | **d16.1 / 1.81M NPS** | **+0.9 plies, +5.8% NPS** |
+| Moves survived vs SF19 | 274 moves (54.8/game) | **318 moves (63.6/game)** | **+16.1% longer** |
+| Balanced plies (`\|eval\| ≤ 1.0`) | 180 plies (36.0/game) | **240 plies (48.0/game)** | **+33.3% more equal play** |
+
+### Elo Calibration vs Stockfish 19 (`UCI_LimitStrength`)
+
+Paired alternating-color games (`250 ms/move`, `OwnBook=false`, `Threads=1`, `Hash=64 MB`, raw log: [`matches/v2_benchmark.json`](matches/v2_benchmark.json)):
+
+| Stockfish 19 Target Elo | Kryvex 2.0 Score | W – D – L | Notable Result |
+|---|---|---|---|
+| **2000** | **1.5 / 2.0** | 1 – 1 – 0 | Checkmate in 33 moves (W) |
+| **2200** | **2.0 / 2.0** | 2 – 0 – 0 | Clean 2–0 sweep |
+| **2400** | **1.5 / 2.0** | 1 – 1 – 0 | Undefeated |
+| **2600** | **1.0 / 2.0** | 1 – 0 – 1 | Checkmated SF19-2600 in 36 moves (B) |
+| **Total (2000–2600)** | **6.0 / 8.0** | **5 – 2 – 1** | *Small 8-game sample* |
+
+### Kryvex 2.0 vs Full Uncapped Stockfish 19 (5-Game Rematch)
+
+- **Time Control:** `500 ms` per move (`go movetime 500`), `Threads=1`, `Hash=64 MB`, `OwnBook=true`
+- **Opponent:** Stockfish 19 (`sf_19` / `stockfish@19.0.2` WASM full SFNNv16 NNUE `nn-1a298aa575a0.nnue`)
+- **Raw Data:** [`matches/kryvex_v2_vs_sf19.pgn`](matches/kryvex_v2_vs_sf19.pgn) &bull; [`matches/match_v2_summary.json`](matches/match_v2_summary.json)
+- **Final Score:** **Kryvex 2.0 `0.0 – 5.0` Stockfish 19** (`W:0  D:0  L:5`)
+
+| Game | White | Black | Opening | Moves | Balanced Plies (`\|eval\| ≤ 1.0`) | Kryvex 2.0 Avg | SF19 Avg |
+|---|---|---|---|---|---|---|---|
+| **1** | Kryvex 2.0 | Stockfish 19 | Ruy Lopez: Berlin Defense | 65 | **56 / 130** | d15.9 / 1.75M NPS | d32.1 / 434k NPS |
+| **2** | Stockfish 19 | Kryvex 2.0 | Sicilian Defense: Rossolimo Attack | 67 | **41 / 133** | d17.5 / 1.91M NPS | d31.5 / 442k NPS |
+| **3** | Kryvex 2.0 | Stockfish 19 | Queen's Gambit Declined | 37 | 26 / 74 | d14.7 / 1.64M NPS | d40.0 / 483k NPS |
+| **4** | Stockfish 19 | Kryvex 2.0 | Ruy Lopez: Morphy Defense | 69 | **39 / 137** | d15.8 / 1.75M NPS | d28.3 / 370k NPS |
+| **5** | Kryvex 2.0 | Stockfish 19 | Nimzo-Indian Defense | **80** | **78 / 160** | d16.4 / 1.99M NPS | d33.3 / 537k NPS |
+
+---
+
+## Kryvex 1.0 Baseline Match vs Stockfish 19
+
+We also preserve the original **Kryvex 1.0** 5-game match and its 9:16 showcase video for full version-to-version transparency.
+
 - **Raw Data:** [`matches/kryvex_vs_sf19.pgn`](matches/kryvex_vs_sf19.pgn) &bull; [`matches/match_summary.json`](matches/match_summary.json)
 - **9:16 Showcase Video (English, 1080×1920):** [`video/kryvex_vs_stockfish19_9x16.mp4`](video/kryvex_vs_stockfish19_9x16.mp4)
 
@@ -149,16 +192,12 @@ We ran a **real, fair, unedited 5-game match** between **Kryvex 1.0** (native Ru
 | **4** | Stockfish 19 | Kryvex 1.0 | Ruy Lopez: Morphy Defense | 57 | **1–0** (Checkmate) | d16.4 / 1,845,332 | d35.9 / 467,821 |
 | **5** | Kryvex 1.0 | Stockfish 19 | Queen's Indian Defense | 45 | **0–1** (Checkmate) | d13.8 / 1,592,472 | d45.2 / 414,867 |
 
-### Highlights
-- **~3.9× Raw Speed Advantage vs SF19 WASM:** Kryvex 1.0 averaged **1.71M NPS** (peaking past **2.79M NPS** in endgames) compared to Stockfish 19 WASM's **434k NPS**.
-- **97-Move Queen's Gambit Battle (Game 3):** Kryvex held Stockfish 19 within ±1.0 pawn for ~26 moves out of the opening before Stockfish's neural evaluation gradually squeezed out the endgame.
-- **Standalone Bench:** `kryvex bench 12` completes in **800 ms** (**1,718,817 NPS**, 1,375,054 nodes).
-
-### Reproduce Match & Video
+### Reproduce Match, Benchmark & Video
 
 ```bash
-python3 scripts/run_match.py      # Re-run the fair 5-game UCI match
-python3 scripts/render_video.py   # Re-render the 1080x1920 9:16 video
+python3 scripts/benchmark_v2.py all   # Run v2-vs-v1 A/B & SF19 Elo calibration
+python3 scripts/run_match.py          # Re-run the fair 5-game UCI match vs SF19
+python3 scripts/render_video.py       # Re-render the 1080x1920 9:16 video
 ```
 
 The video board and pieces use the **Green** board (`9rdwe`) and piece set (`ejgfv`) from [GiorgioMegrelli/chess.com-boards-and-pieces](https://github.com/GiorgioMegrelli/chess.com-boards-and-pieces):
@@ -171,8 +210,9 @@ The video board and pieces use the **Green** board (`9rdwe`) and piece set (`ejg
 
 ## Roadmap
 
-- [ ] **Kryvex 1.1:** Texel tuning of all evaluation parameters via self-play games, 2-ply continuation history, singular extensions, correction history.
-- [ ] **Kryvex 2.0 (NNUE):** Original self-trained HalfKA / PawnPair + PassedPawn NNUE network (inspired by Stockfish, Triumviratus, Viridithas, and Pawnocchio) trained on Kryvex's own self-play dataset.
+- [x] **Kryvex 2.0 (Search & HCE):** 2-bucket cache-aligned TT, 2-ply continuation history, pawn & non-pawn correction histories, conservative singular extensions + multi-cut, LMR v2, history leaf pruning, qsearch TT ordering, 16K eval cache, tiered pawn threats, and SF19 Elo calibration (**6.0/8.0** vs SF19 2000–2600).
+- [ ] **Kryvex 2.1:** Texel tuning of all HCE parameters via large self-play datasets + SPRT-verified search tuning.
+- [ ] **Kryvex 3.0 (NNUE):** Original self-trained HalfKA / PawnPair + PassedPawn NNUE network (inspired by Stockfish, Triumviratus, Viridithas, and Pawnocchio) trained on Kryvex's own self-play dataset.
 - [ ] **Syzygy Endgame Tablebase** probing.
 - [ ] **Polyglot `.bin`** binary opening book reader.
 - [ ] **Aggressive Personality Mode** (inspired by Patricia) for human sparring and dynamic sacrifices.

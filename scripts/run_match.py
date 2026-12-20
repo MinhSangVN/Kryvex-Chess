@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Fair UCI Match Runner: Kryvex 1.0 (Rust) vs Stockfish 19 (WASM Full NNUE).
+Fair UCI Match Runner: Kryvex 2.0 (Rust) vs Stockfish 19 (WASM Full NNUE).
 
 Plays 5 games with alternating colors, equal movetime per move, equal Threads=1
 and Hash=64 MB. Exports a standard PGN file and rich JSON telemetry for the
@@ -202,11 +202,11 @@ def play_game(cfg: Dict, kryvex: UCIEngine, sf19: UCIEngine) -> Tuple[chess.pgn.
     kryvex.new_game()
     sf19.new_game()
 
-    white_name = "Kryvex 1.0" if cfg["kryvex_white"] else "Stockfish 19"
-    black_name = "Stockfish 19" if cfg["kryvex_white"] else "Kryvex 1.0"
+    white_name = "Kryvex 2.0" if cfg["kryvex_white"] else "Stockfish 19"
+    black_name = "Stockfish 19" if cfg["kryvex_white"] else "Kryvex 2.0"
 
     game = chess.pgn.Game()
-    game.headers["Event"] = "Kryvex 1.0 vs Stockfish 19 — 5-Game Challenge"
+    game.headers["Event"] = "Kryvex 2.0 vs Stockfish 19 — 5-Game Challenge"
     game.headers["Site"] = "Kryvex-Chess Local Benchmark"
     game.headers["Date"] = datetime.date.today().strftime("%Y.%m.%d")
     game.headers["Round"] = str(cfg["game_no"])
@@ -331,7 +331,7 @@ def play_game(cfg: Dict, kryvex: UCIEngine, sf19: UCIEngine) -> Tuple[chess.pgn.
     game.headers["Opening"] = final_opening
 
     # Compute summary stats
-    kv_moves = [m for m in move_records if m["engine"] == "Kryvex 1.0" and not m["is_book"] and m["nodes"] > 0]
+    kv_moves = [m for m in move_records if m["engine"] == "Kryvex 2.0" and not m["is_book"] and m["nodes"] > 0]
     sf_moves = [m for m in move_records if m["engine"] == "Stockfish 19" and m["nodes"] > 0]
 
     winner = "Draw"
@@ -361,11 +361,11 @@ def play_game(cfg: Dict, kryvex: UCIEngine, sf19: UCIEngine) -> Tuple[chess.pgn.
 
 
 def main() -> None:
-    print("Starting fair 5-game match: Kryvex 1.0 vs Stockfish 19 (WASM Full NNUE)")
+    print("Starting fair 5-game match: Kryvex 2.0 vs Stockfish 19 (WASM Full NNUE)")
     print(f"Time control: {MOVETIME_MS}ms/move | Threads: 1 | Hash: 64 MB | OwnBook: true (Kryvex)")
     print("-" * 72)
 
-    kryvex = UCIEngine("Kryvex 1.0", [KRYVEX_BIN], hash_mb=64, own_book=True)
+    kryvex = UCIEngine("Kryvex 2.0", [KRYVEX_BIN], hash_mb=64, own_book=True)
     sf19 = UCIEngine("Stockfish 19", ["node", SF19_JS], hash_mb=64)
 
     pgn_games: List[chess.pgn.Game] = []
@@ -383,7 +383,7 @@ def main() -> None:
             pgn_games.append(game)
             summaries.append(summary)
 
-            if summary["winner"] == "Kryvex 1.0":
+            if summary["winner"] == "Kryvex 2.0":
                 score_kv += 1.0
                 wins_kv += 1
             elif summary["winner"] == "Stockfish 19":
@@ -415,7 +415,7 @@ def main() -> None:
             print("", file=f)
 
     payload = {
-        "match_title": "Kryvex 1.0 vs Stockfish 19",
+        "match_title": "Kryvex 2.0 vs Stockfish 19",
         "date": datetime.date.today().isoformat(),
         "conditions": {
             "movetime_ms": MOVETIME_MS,
@@ -441,7 +441,7 @@ def main() -> None:
         json.dump(payload, f, indent=2)
 
     print("\n" + "=" * 72)
-    print(f"FINAL SCORE: Kryvex 1.0  {score_kv:.1f} - {score_sf:.1f}  Stockfish 19  (W:{wins_kv} D:{draws} L:{wins_sf})")
+    print(f"FINAL SCORE: Kryvex 2.0  {score_kv:.1f} - {score_sf:.1f}  Stockfish 19  (W:{wins_kv} D:{draws} L:{wins_sf})")
     print(f"Saved PGN : {pgn_path}")
     print(f"Saved JSON: {json_path}")
 

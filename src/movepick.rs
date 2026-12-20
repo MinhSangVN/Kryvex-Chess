@@ -1,8 +1,8 @@
-//! Staged move ordering inspired by Stockfish and Reckless.
+//! Staged move ordering inspired by Stockfish, Reckless, and Viridithas.
 //!
 //! Order:
 //! 1. TT move
-//! 2. Good captures (MVV-LVA + capture history, SEE >= 0) & queen promotions
+//! 2. Good captures (MVV-LVA + capture history, SEE >= 0) & promotions
 //! 3. Killer moves (2 per ply)
 //! 4. Countermove
 //! 5. Quiet moves (butterfly history + 1-ply & 2-ply continuation history)
@@ -10,12 +10,16 @@
 
 use crate::movegen::{generate_moves, MoveList};
 use crate::position::Position;
-use crate::types::{Move, PieceType, MAX_PLY};
+use crate::types::{Move, PieceType, Score, MAX_PLY};
 
 const MVV_LVA_VICTIM: [i32; 6] = [100, 325, 340, 500, 975, 10_000];
 const MVV_LVA_ATTACKER: [i32; 6] = [10, 32, 34, 50, 97, 100];
 
 const MAX_HISTORY: i32 = 16_384;
+const CORRHIST_SIZE: usize = 16_384;
+const CORRHIST_MASK: usize = CORRHIST_SIZE - 1;
+const CORRHIST_LIMIT: i32 = 2048;
+const CORRHIST_SCALE: i32 = 256;
 
 pub struct SearchHeuristics {
     pub killers: [[Move; 2]; MAX_PLY],
@@ -24,8 +28,12 @@ pub struct SearchHeuristics {
     pub history: [[[i32; 64]; 64]; 2],
     /// Capture history: [piece][to][captured_pt]
     pub cap_history: [[[i32; 6]; 64]; 12],
-    /// 1-ply continuation history: [prev_piece][prev_to][cur_piece][cur_to]
+    /// 1-ply and 2-ply continuation history: [prev_piece][prev_to][cur_piece][cur_to]
     pub cont_history: Box<[[[[i16; 64]; 12]; 64]; 12]>,
+    /// Pawn structure correction history: [color][pawn_hash & mask]
+    pub pawn_corrhist: Box<[[i32; CORRHIST_SIZE]; 2]>,
+    /// Non-pawn material correction history (helps correct piece/king eval errors)
+    pub minor_corrhist: Box<[[i32; CORRHIST_SIZE]; 2]>,
 }
 
 impl Default for SearchHeuristics {
@@ -36,10 +44,19 @@ impl Default for SearchHeuristics {
 
 impl SearchHeuristics {
     pub fn new() -> Self {
-        // Allocate large continuation history table directly on the heap to avoid stack overflow.
         let cont = unsafe {
             let layout = std::alloc::Layout::new::<[[[[i16; 64]; 12]; 64]; 12]>();
             let ptr = std::alloc::alloc_zeroed(layout) as *mut [[[[i16; 64]; 12]; 64]; 12];
+            Box::from_raw(ptr)
+        };
+        let pawn_ch = unsafe {
+            let layout = std::alloc::Layout::new::<[[i32; CORRHIST_SIZE]; 2]>();
+            let ptr = std::alloc::alloc_zeroed(layout) as *mut [[i32; CORRHIST_SIZE]; 2];
+            Box::from_raw(ptr)
+        };
+        let minor_ch = unsafe {
+            let layout = std::alloc::Layout::new::<[[i32; CORRHIST_SIZE]; 2]>();
+            let ptr = std::alloc::alloc_zeroed(layout) as *mut [[i32; CORRHIST_SIZE]; 2];
             Box::from_raw(ptr)
         };
         SearchHeuristics {
@@ -48,20 +65,8 @@ impl SearchHeuristics {
             history: [[[0; 64]; 64]; 2],
             cap_history: [[[0; 6]; 64]; 12],
             cont_history: cont,
-        }
-    }
-
-    pub fn clear(&mut self) {
-        self.killers = [[Move::NONE; 2]; MAX_PLY];
-        self.countermoves = [[Move::NONE; 64]; 12];
-        self.history = [[[0; 64]; 64]; 2];
-        self.cap_history = [[[0; 6]; 64]; 12];
-        for a in self.cont_history.iter_mut() {
-            for b in a.iter_mut() {
-                for c in b.iter_mut() {
-                    c.fill(0);
-                }
-            }
+            pawn_corrhist: pawn_ch,
+            minor_corrhist: minor_ch,
         }
     }
 
@@ -69,14 +74,14 @@ impl SearchHeuristics {
         for c in &mut self.history {
             for f in c.iter_mut() {
                 for v in f.iter_mut() {
-                    *v /= 2;
+                    *v = (*v * 3) / 4;
                 }
             }
         }
         for p in &mut self.cap_history {
             for t in p.iter_mut() {
                 for v in t.iter_mut() {
-                    *v /= 2;
+                    *v = (*v * 3) / 4;
                 }
             }
         }
@@ -97,7 +102,7 @@ impl SearchHeuristics {
         }
     }
 
-    /// Gravity history update: keeps values smoothly bounded in [-MAX_HISTORY, MAX_HISTORY].
+    /// Gravity history update keeps values smoothly bounded in [-MAX_HISTORY, MAX_HISTORY].
     #[inline]
     fn gravity(entry: &mut i32, bonus: i32) {
         let clamped = bonus.clamp(-MAX_HISTORY, MAX_HISTORY);
@@ -119,14 +124,22 @@ impl SearchHeuristics {
         piece: usize,
         mv: Move,
         prev1: Option<(usize, usize)>,
+        prev2: Option<(usize, usize)>,
         bonus: i32,
     ) {
         let from = mv.from_sq().index();
         let to = mv.to_sq().index();
         Self::gravity(&mut self.history[color][from][to], bonus);
-        if let Some((pp, pt)) = prev1 {
-            if pp < 12 && pt < 64 && piece < 12 {
-                Self::gravity_i16(&mut self.cont_history[pp][pt][piece][to], bonus);
+        if piece < 12 {
+            if let Some((pp, pt)) = prev1 {
+                if pp < 12 && pt < 64 {
+                    Self::gravity_i16(&mut self.cont_history[pp][pt][piece][to], bonus);
+                }
+            }
+            if let Some((pp2, pt2)) = prev2 {
+                if pp2 < 12 && pt2 < 64 {
+                    Self::gravity_i16(&mut self.cont_history[pp2][pt2][piece][to], bonus / 2);
+                }
             }
         }
     }
@@ -145,22 +158,83 @@ impl SearchHeuristics {
         piece: usize,
         mv: Move,
         prev1: Option<(usize, usize)>,
+        prev2: Option<(usize, usize)>,
     ) -> i32 {
         let from = mv.from_sq().index();
         let to = mv.to_sq().index();
         let mut s = self.history[color][from][to];
-        if let Some((pp, pt)) = prev1 {
-            if pp < 12 && pt < 64 && piece < 12 {
-                s += self.cont_history[pp][pt][piece][to] as i32;
+        if piece < 12 {
+            if let Some((pp, pt)) = prev1 {
+                if pp < 12 && pt < 64 {
+                    s += self.cont_history[pp][pt][piece][to] as i32;
+                }
+            }
+            if let Some((pp2, pt2)) = prev2 {
+                if pp2 < 12 && pt2 < 64 {
+                    s += (self.cont_history[pp2][pt2][piece][to] as i32) / 2;
+                }
             }
         }
         s
     }
+
+    #[inline]
+    fn non_pawn_key(pos: &Position) -> usize {
+        let k = (pos.piece_bb(crate::types::Color::White, PieceType::Knight)
+            .wrapping_mul(0x9E37_79B9_7F4A_7C15))
+            ^ (pos.piece_bb(crate::types::Color::Black, PieceType::Knight)
+                .wrapping_mul(0xBF58_476D_1CE4_E5B9))
+            ^ (pos.piece_bb(crate::types::Color::White, PieceType::Bishop)
+                .wrapping_mul(0x94D0_49BB_1331_11EB))
+            ^ (pos.piece_bb(crate::types::Color::Black, PieceType::Bishop)
+                .wrapping_mul(0xD6E8_FEB8_6659_FD93))
+            ^ (pos.piece_bb(crate::types::Color::White, PieceType::Rook)
+                .wrapping_mul(0xA076_1D64_78BD_642F))
+            ^ (pos.piece_bb(crate::types::Color::Black, PieceType::Rook)
+                .wrapping_mul(0xE703_7ED1_A0B4_28DB));
+        (k as usize) & CORRHIST_MASK
+    }
+
+    /// Correct raw static evaluation using learned pawn & piece correction histories.
+    #[inline]
+    pub fn correct_eval(&self, pos: &Position, raw_eval: Score) -> Score {
+        let c = pos.side as usize;
+        let p_idx = (pos.pawn_hash as usize) & CORRHIST_MASK;
+        let m_idx = Self::non_pawn_key(pos);
+        let corr = (self.pawn_corrhist[c][p_idx] * 2 + self.minor_corrhist[c][m_idx]) / (CORRHIST_SCALE * 2);
+        (raw_eval + corr).clamp(-29_000, 29_000)
+    }
+
+    /// Update correction histories from the residual `(search_score - static_eval)`.
+    #[inline]
+    pub fn update_corrhist(&mut self, pos: &Position, depth: i32, diff: Score) {
+        let c = pos.side as usize;
+        let weight = (depth + 1).min(16);
+        let scaled_diff = (diff * CORRHIST_SCALE).clamp(-CORRHIST_LIMIT * 4, CORRHIST_LIMIT * 4);
+        let p_idx = (pos.pawn_hash as usize) & CORRHIST_MASK;
+        let m_idx = Self::non_pawn_key(pos);
+
+        let pe = &mut self.pawn_corrhist[c][p_idx];
+        *pe = ((*pe * (256 - weight) + scaled_diff * weight) / 256).clamp(-CORRHIST_LIMIT * 8, CORRHIST_LIMIT * 8);
+
+        let me = &mut self.minor_corrhist[c][m_idx];
+        *me = ((*me * (256 - weight) + scaled_diff * weight) / 256).clamp(-CORRHIST_LIMIT * 8, CORRHIST_LIMIT * 8);
+    }
 }
 
-pub fn score_captures(pos: &Position, list: &MoveList, scores: &mut [i32], h: &SearchHeuristics) {
+pub fn score_captures(
+    pos: &Position,
+    list: &MoveList,
+    scores: &mut [i32],
+    tt_move: Move,
+    h: &SearchHeuristics,
+) {
     for i in 0..list.len() {
         let mv = list.get(i);
+        if mv == tt_move {
+            scores[i] = 10_000_000;
+            continue;
+        }
         let moving = pos.piece_at(mv.from_sq());
         let cap_pt = pos.captured_piece_type(mv);
         let mut s = 0;
@@ -182,6 +256,7 @@ pub fn score_all_moves(
     tt_move: Move,
     ply: usize,
     prev1: Option<(usize, usize)>,
+    prev2: Option<(usize, usize)>,
     h: &SearchHeuristics,
 ) {
     let color = pos.side as usize;
@@ -220,7 +295,7 @@ pub fn score_all_moves(
         } else if mv == cm {
             scores[i] = 2_800_000;
         } else {
-            scores[i] = h.quiet_score(color, moving.index(), mv, prev1);
+            scores[i] = h.quiet_score(color, moving.index(), mv, prev1, prev2);
         }
     }
 }
@@ -248,6 +323,7 @@ pub fn gen_and_score_quiescence(
     pos: &Position,
     list: &mut MoveList,
     scores: &mut [i32; 256],
+    tt_move: Move,
     h: &SearchHeuristics,
     in_check: bool,
 ) {
@@ -255,6 +331,10 @@ pub fn gen_and_score_quiescence(
         generate_moves::<false>(pos, list);
         for i in 0..list.len() {
             let mv = list.get(i);
+            if mv == tt_move {
+                scores[i] = 10_000_000;
+                continue;
+            }
             let moving = pos.piece_at(mv.from_sq());
             if let Some(c) = pos.captured_piece_type(mv) {
                 scores[i] = 500_000 + MVV_LVA_VICTIM[c as usize] * 10 - MVV_LVA_ATTACKER[moving.piece_type() as usize];
@@ -264,6 +344,6 @@ pub fn gen_and_score_quiescence(
         }
     } else {
         generate_moves::<true>(pos, list);
-        score_captures(pos, list, scores, h);
+        score_captures(pos, list, scores, tt_move, h);
     }
 }

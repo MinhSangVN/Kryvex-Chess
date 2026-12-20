@@ -212,23 +212,35 @@ pub struct PawnEntry {
     semi_open: [u8; 2],
 }
 
+#[derive(Copy, Clone, Default)]
+struct EvalCacheEntry {
+    key: u64,
+    score: i16,
+}
+
 pub struct PawnTable {
     entries: Vec<PawnEntry>,
     mask: usize,
+    eval_cache: Vec<EvalCacheEntry>,
+    eval_mask: usize,
 }
 
 impl PawnTable {
     pub fn new(entries_pow2: usize) -> Self {
         let size = 1usize << entries_pow2;
+        let ec_size = 1usize << 14; // 16,384 entries
         PawnTable {
             entries: vec![PawnEntry::default(); size],
             mask: size - 1,
+            eval_cache: vec![EvalCacheEntry::default(); ec_size],
+            eval_mask: ec_size - 1,
         }
     }
 
     #[inline]
     pub fn clear(&mut self) {
         self.entries.fill(PawnEntry::default());
+        self.eval_cache.fill(EvalCacheEntry::default());
     }
 
     #[inline]
@@ -408,6 +420,11 @@ fn pawn_shield_and_storm(pos: &Position, color: Color, ksq: Square) -> Tapered {
 
 /// Evaluate position from the side to move's perspective (in centipawns).
 pub fn evaluate(pos: &Position, pawn_table: &mut PawnTable) -> Score {
+    let ec_idx = (pos.hash as usize) & pawn_table.eval_mask;
+    if pawn_table.eval_cache[ec_idx].key == pos.hash && pos.hash != 0 {
+        return pawn_table.eval_cache[ec_idx].score as Score;
+    }
+
     let pe = pawn_table.get_or_eval(pos);
     let mut score = (pos.psqt[0] - pos.psqt[1]) + pe.score;
 
@@ -662,9 +679,19 @@ pub fn evaluate(pos: &Position, pawn_table: &mut PawnTable) -> Score {
             }
         }
 
-        // King safety (shield + storm + quadratic attack danger)
+        // King safety (shield + storm + uncastled center-king penalty)
         if pos.phase >= 6 {
             s += pawn_shield_and_storm(pos, color, kings[c_idx]);
+            if pos.phase >= 14 && (sq_bb(kings[c_idx]) & (crate::bitboard::FILES[3] | crate::bitboard::FILES[4])) != 0 {
+                let has_rights = if color == Color::White {
+                    (pos.castling & (crate::types::WK_CASTLE | crate::types::WQ_CASTLE)) != 0
+                } else {
+                    (pos.castling & (crate::types::BK_CASTLE | crate::types::BQ_CASTLE)) != 0
+                };
+                if !has_rights {
+                    s.mg -= 26;
+                }
+            }
         }
 
         // Space advantage in middlegame
@@ -685,16 +712,21 @@ pub fn evaluate(pos: &Position, pawn_table: &mut PawnTable) -> Score {
             s.mg += bonus;
         }
 
-        // Penalty for hanging pawns attacked by enemy pawns (minor tension term)
-        let attacked_minors = (pos.piece_bb(color, PieceType::Knight)
-            | pos.piece_bb(color, PieceType::Bishop)
-            | pos.piece_bb(color, PieceType::Rook)
-            | pos.piece_bb(color, PieceType::Queen))
+        // Tiered pawn-attack threats on enemy pieces (zero-cost bitboard check)
+        let atk_minors = (pos.piece_bb(color, PieceType::Knight)
+            | pos.piece_bb(color, PieceType::Bishop))
             & enemy_pawn_atk;
-        if attacked_minors != 0 {
-            let pen = attacked_minors.count_ones() as i32 * 12;
-            s.mg -= pen;
-            s.eg -= pen / 2;
+        let atk_rooks = pos.piece_bb(color, PieceType::Rook) & enemy_pawn_atk;
+        let atk_queens = pos.piece_bb(color, PieceType::Queen) & enemy_pawn_atk;
+        if (atk_minors | atk_rooks | atk_queens) != 0 {
+            let mg_pen = atk_minors.count_ones() as i32 * 22
+                + atk_rooks.count_ones() as i32 * 36
+                + atk_queens.count_ones() as i32 * 48;
+            let eg_pen = atk_minors.count_ones() as i32 * 14
+                + atk_rooks.count_ones() as i32 * 22
+                + atk_queens.count_ones() as i32 * 28;
+            s.mg -= mg_pen;
+            s.eg -= eg_pen;
         }
 
         score.mg += s.mg * sign;
@@ -761,5 +793,12 @@ pub fn evaluate(pos: &Position, pawn_table: &mut PawnTable) -> Score {
     } else {
         -final_score
     };
-    stm_score + TEMPO
+    let result = stm_score + TEMPO;
+    if pos.hash != 0 {
+        pawn_table.eval_cache[ec_idx] = EvalCacheEntry {
+            key: pos.hash,
+            score: result.clamp(i16::MIN as Score, i16::MAX as Score) as i16,
+        };
+    }
+    result
 }
