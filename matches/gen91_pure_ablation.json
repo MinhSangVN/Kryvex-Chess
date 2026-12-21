@@ -1,0 +1,38 @@
+{
+  "gen91_wd050_vs_gen90_32g_eco": {
+    "games": 32,
+    "w": 15,
+    "d": 11,
+    "l": 6,
+    "score_a": 20.5,
+    "score_b": 11.5,
+    "elo_diff": "+100",
+    "avg_depth_a": 13.5,
+    "avg_nps_a": 1429034,
+    "avg_depth_b": 13.8,
+    "avg_nps_b": 1493442
+  },
+  "gen91_wd035_vs_gen90_32g_eco": {
+    "games": 32,
+    "w": 8,
+    "d": 14,
+    "l": 10,
+    "score_a": 15.0,
+    "score_b": 17.0,
+    "elo_diff": "-22"
+  },
+  "gen91_wd050_vs_gen90_24g_confirm": {
+    "label": "Gen 9.1 Pure (wd=0.50) vs Gen 9.0 (24g confirm)",
+    "games": 24,
+    "w": 7,
+    "d": 14,
+    "l": 3,
+    "score_a": 14.0,
+    "score_b": 10.0,
+    "elo_diff": "+58",
+    "avg_depth_a": 14.1,
+    "avg_nps_a": 1512050,
+    "avg_depth_b": 14.2,
+    "avg_nps_b": 1572313
+  }
+}
