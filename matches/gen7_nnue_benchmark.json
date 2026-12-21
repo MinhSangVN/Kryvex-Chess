@@ -1,0 +1,44 @@
+{
+  "gen7_vs_gen51": {
+    "label": "Gen 7.0 (1.86M pure NNUE) vs Gen 5.1",
+    "games": 24,
+    "w": 9,
+    "d": 9,
+    "l": 6,
+    "score_a": 13.5,
+    "score_b": 10.5,
+    "elo_diff": "+44",
+    "avg_depth_a": 14.5,
+    "avg_nps_a": 1808961,
+    "avg_depth_b": 14.3,
+    "avg_nps_b": 1787041
+  },
+  "gen7_vs_sf2800": {
+    "label": "Gen 7.0 vs SF19-2800",
+    "games": 4,
+    "w": 0,
+    "d": 2,
+    "l": 2,
+    "score_a": 1.0,
+    "score_b": 3.0,
+    "elo_diff": "-191",
+    "avg_depth_a": 14.8,
+    "avg_nps_a": 1716414,
+    "avg_depth_b": 21.6,
+    "avg_nps_b": 602663
+  },
+  "gen7_vs_sf3000": {
+    "label": "Gen 7.0 vs SF19-3000",
+    "games": 4,
+    "w": 0,
+    "d": 2,
+    "l": 2,
+    "score_a": 1.0,
+    "score_b": 3.0,
+    "elo_diff": "-191",
+    "avg_depth_a": 14.5,
+    "avg_nps_a": 1569081,
+    "avg_depth_b": 18.4,
+    "avg_nps_b": 471598
+  }
+}

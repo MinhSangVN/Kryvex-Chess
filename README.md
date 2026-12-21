@@ -19,7 +19,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/MinhSangVN/Kryvex-Chess/releases/latest"><strong>⬇ Download Latest Release (v7.0.0)</strong></a>
+  <a href="https://github.com/MinhSangVN/Kryvex-Chess/releases/latest"><strong>⬇ Download Latest Release (v7.1.0)</strong></a>
   &nbsp;&bull;&nbsp;
   <a href="#quick-start">Quick Start</a>
   &nbsp;&bull;&nbsp;
@@ -38,25 +38,26 @@ Download the latest ready-to-play release from the **[GitHub Releases](https://g
 
 | Platform | CPU Build | Archive | Recommended For |
 |---|---|---|---|
-| **Linux x86_64** | **AVX-512BW** (`v4`) | `kryvex-v7.0.0-linux-x86_64-avx512.tar.gz` | Modern Intel/AMD CPUs (fastest) |
-| **Linux x86_64** | **AVX2** (`v3`) | `kryvex-v7.0.0-linux-x86_64-avx2.tar.gz` | Most desktop/laptop PCs (2015+) |
-| **Linux x86_64** | **Portable** | `kryvex-v7.0.0-linux-x86_64-portable.tar.gz` | Older CPUs / maximum compatibility |
-| **Windows x86_64** | **AVX2 / Standard** | `kryvex-windows-x86_64.tar.gz` *(CI release)* | Windows 10/11 GUIs |
-| **macOS ARM64** | **Apple Silicon** | `kryvex-macos-arm64.tar.gz` *(CI release)* | M1/M2/M3/M4 Macs |
+| **Windows x86_64** | **AVX2** (`v3`) | `kryvex-windows-x86_64-avx2.zip` | Windows 10/11 PCs (most users) |
+| **Windows x86_64** | **Portable** | `kryvex-windows-x86_64-portable.zip` | Older Windows PCs |
+| **Linux x86_64** | **AVX-512BW** (`v4`) | `kryvex-linux-x86_64-avx512.tar.gz` | Modern Intel/AMD CPUs (fastest) |
+| **Linux x86_64** | **AVX2** (`v3`) | `kryvex-linux-x86_64-avx2.tar.gz` | Most Linux desktops/laptops |
+| **Linux x86_64** | **Portable** | `kryvex-linux-x86_64-portable.tar.gz` | Older CPUs / max compatibility |
+| **macOS ARM64** | **Apple Silicon** | `kryvex-macos-arm64.tar.gz` | M1/M2/M3/M4 Macs |
 
 > **Setup in any GUI** (Arena, CuteChess, Lucas Chess, Nibbler, BanksiaGUI, ChessBase, Lichess-Bot): extract the archive into a folder and register the `kryvex` (or `kryvex.exe`) executable as a **UCI engine**. Keep `assets/kryvex.nnue` in the same folder hierarchy for automatic NNUE loading.
 
 ---
 
-## Highlights — Kryvex 7.0 AEGIS
+## Highlights — Kryvex 7.1 AEGIS (Gen 7.0 NNUE)
 
-**Kryvex 7.0 AEGIS** closes key defensive gaps discovered in `6.0 APEX` while keeping Kryvex's fierce, sharp attacking identity:
+**Kryvex 7.1 AEGIS** pairs the hardened `AEGIS` search with **Gen 7.0**, a brand-new pure-NNUE self-distilled `(768 → 512)×2 → 8` network (`786 KB`) trained on **1,859,442 unique quiet positions** (**3.69M effective training samples** with horizontal mirror augmentation; dropped all old classical HCE positions so every label comes from NNUE self-play!):
 
+- **Gen 7.0 NNUE (`+44 Elo` vs Gen 5.1):** Scores **`13.5 – 10.5`** (`W:9 D:9 L:6`) in 24 paired games vs Gen 5.1, cuts `bench 12` nodes by **`−24.6%`**, and achieves Kryvex's **best-ever score vs `SF19-3000` (`1.0 – 3.0`, 2 draws, `−191 Elo`)**.
 - **Strictly Zero-Sum King-Pressure Evaluation:** Eliminates non-antisymmetric phantom tempo bias from `raw_eval()` and removes the asymmetric queen-bias term so `NMP`, `RFP`, and `Razoring` evaluate king safety symmetrically and accurately.
 - **AEGIS King-Danger Pruning Guards:** Tracks incoming danger around our own king to skip reckless `RFP`, `Razoring`, and unverified `NMP` during heavy mating attacks — cutting blunder swings in half against full Stockfish 19.
 - **PV Singular Extensions (`depth >= 10`):** Activates singular extensions on Principal Variation nodes (previously skipped) to find forced tactical defenses and deep mating shots.
 - **Aggressive Personality Control:** Tune `Aggression` (`0–100`, default `25`) and `Contempt` (`-200..200`, default `8`) directly via UCI.
-- **512-Neuron 8-Bucket SCReLU NNUE (`KRVN v3`, `786 KB`):** 100% original pure-Rust self-play network trained on **1,390,300 quiet positions** (`2.757M` effective samples with horizontal mirror augmentation). Zero external engine weights.
 - **Independent Opening Book (`5,218` positions):** Combines **205 curated GM lines** with **3,238 CC0 1.0 Lichess ECO lines** (`assets/lichess_openings.txt`, license in `assets/LICHESS_OPENINGS_LICENSE.txt`) — **zero Stockfish book data**.
 
 ---
@@ -65,19 +66,20 @@ Download the latest ready-to-play release from the **[GitHub Releases](https://g
 
 All matches are real, unedited games played on a single CPU thread (`Hash=64 MB`). Raw PGNs and JSON logs live in [`matches/`](matches/).
 
-### Head-to-Head (`Kryvex 7.0 AEGIS` vs `Kryvex 6.0 APEX`, `12 games @ 250 ms/move`)
+### Head-to-Head (`matches/gen7_nnue_benchmark.json` & `matches/v7_aegis_benchmark.json`)
 
 | Matchup | Score | W – D – L | Est. Elo | Avg Depth / NPS |
 |---|---|---|---|---|
-| **Kryvex 7.0 AEGIS (`Aggr=25`) vs 6.0 APEX** | **7.0 – 5.0** | **5 – 4 – 3** | **+58 Elo** | `d13.8 @ 1.71M` vs `d14.9 @ 1.71M` |
-| Kryvex 7.0 Pure (`Aggr=0`) vs 6.0 APEX | 6.5 – 5.5 | 3 – 7 – 2 | +29 Elo | `d16.4 @ 2.06M` vs `d17.5 @ 2.06M` |
+| **Gen 7.0 (`1.86M` pure-NNUE) vs Gen 5.1** (`24g, 250ms`) | **13.5 – 10.5** | **9 – 9 – 6** | **+44 Elo** | `d14.5 @ 1.81M` vs `d14.3 @ 1.79M` |
+| **Kryvex 7.0 AEGIS (`Aggr=25`) vs 6.0 APEX** (`12g, 250ms`) | **7.0 – 5.0** | **5 – 4 – 3** | **+58 Elo** | `d13.8 @ 1.71M` vs `d14.9 @ 1.71M` |
+| Kryvex 7.0 Pure (`Aggr=0`) vs 6.0 APEX (`12g, 250ms`) | 6.5 – 5.5 | 3 – 7 – 2 | +29 Elo | `d16.4 @ 2.06M` vs `d17.5 @ 2.06M` |
 
 ### Stockfish 19 Calibration Ladder (`UCI_LimitStrength`, `350 ms/move`)
 
-| Opponent | Score | W – D – L | Kryvex Avg | SF19 Avg |
-|---|---|---|---|---|
-| **SF19-2800** | 1.0 – 3.0 | 1 – 0 – 3 | `d14.8 @ 1.68M NPS` | `d36.1 @ 863k NPS` |
-| **SF19-3000** | **0.5 – 3.5** | 0 – 1 – 3 | **`d19.2 @ 1.93M NPS`** | `d28.6 @ 781k NPS` |
+| Opponent | Kryvex 7.1 (Gen 7.0) | Kryvex 7.0 (Gen 5.1) | Best Depth / NPS |
+|---|---|---|---|
+| **SF19-2800** | 1.0 – 3.0 (`W:0 D:2 L:2`) | 1.0 – 3.0 (`W:1 D:0 L:3`) | `d14.8 @ 1.72M NPS` |
+| **SF19-3000** | **1.0 – 3.0 (`W:0 D:2 L:2`, −191 Elo)** | 0.5 – 3.5 (`W:0 D:1 L:3`) | **`d19.2 @ 1.93M NPS`** (v7.0) |
 
 ### 6-Game Showdown vs Full Uncapped Stockfish 19 (`500 ms/move`)
 
@@ -166,6 +168,7 @@ cargo test --release
 
 | Version | Key Milestone |
 |---|---|
+| **7.1 AEGIS** | Gen 7.0 pure-NNUE network (`1.86M` pos / `3.69M` aug, 45 ep, `val=0.002859`): **`+44 Elo` vs Gen 5.1**, **`1.0–3.0` vs SF19-3000**, `−24.6%` bench nodes |
 | **7.0 AEGIS** | Zero-sum king-pressure fix, AEGIS king-danger pruning guards, PV singular extensions (**`+58 Elo` vs 6.0**, 2nd draw vs full SF19) |
 | **6.0 APEX** | `Aggression` & king-hunt LMR style (**`2.0–2.0` vs SF19-2800**, **1st-ever draw vs full SF19**) |
 | **5.0** | `(768→512)×2→8` AVX-512BW NNUE, Search v5, 5,218-pos Lichess CC0 book (**1.39M positions**) |
