@@ -2,6 +2,7 @@
 name = "kryvex"
 version = "7.0.0"
 edition = "2021"
+default-run = "kryvex"
 authors = ["Kryvex Chess Contributors"]
 description = "Kryvex — a high-performance UCI chess engine written from scratch in Rust"
 license = "MIT"
