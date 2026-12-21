@@ -3,8 +3,7 @@
 Professional 9:16 Vertical English Broadcast Video Renderer
 for Kryvex 1.0 vs Stockfish 19 (5-Game Match).
 
-Uses the exact Chess.com Green board ('9rdwe') and piece set ('ejgfv')
-from https://github.com/GiorgioMegrelli/chess.com-boards-and-pieces,
+Uses a classic green chess board and neo piece set,
 plus the official Kryvex logo, live eval bar, sparkline, telemetry pills,
 animated piece glide transitions, and synthesized chess SFX + synth bed.
 """
@@ -43,7 +42,7 @@ FONT_REG = "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"
 FONT_MONO = "/usr/share/fonts/truetype/dejavu/DejaVuSansMono-Bold.ttf"
 FONT_SERIF = "/usr/share/fonts/truetype/dejavu/DejaVuSerif-Bold.ttf"
 
-# Palette matching Kryvex obsidian-violet branding & Chess.com green board
+# Palette matching Kryvex obsidian-violet branding & green board
 BG_DARK = (9, 8, 18)
 BG_PANEL = (20, 17, 36, 232)
 BG_PANEL_LIGHT = (30, 25, 52, 240)
@@ -604,7 +603,7 @@ class VideoRenderer:
         img.paste(self.board_img, (BOARD_X, BOARD_Y))
         d = ImageDraw.Draw(img, "RGBA")
 
-        # Last move yellow-green highlight (authentic Chess.com style!)
+        # Last move yellow highlight
         mv = chess.Move.from_uci(move_rec["uci"])
         hl_overlay = Image.new("RGBA", (W, H), (0, 0, 0, 0))
         hd = ImageDraw.Draw(hl_overlay)

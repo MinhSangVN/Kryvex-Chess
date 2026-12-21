@@ -94,8 +94,8 @@ impl Default for EngineOptions {
             show_wdl: false,
             book_path: None,
             eval_file: None,
-            contempt: 12,
-            aggression: 30,
+            contempt: 8,
+            aggression: 25,
         }
     }
 }
@@ -319,11 +319,11 @@ impl<'a> Worker<'a> {
         self.pos.make_null_move();
     }
 
-    /// APEX king-zone attack pressure delta (side-to-move minus opponent), zero in bare endgames.
+    /// Computes (attack pressure on enemy king, danger pressure on our own king).
     #[inline]
-    fn king_pressure(&self, side: Color) -> Score {
+    fn king_danger_pair(&self, side: Color) -> (i32, i32) {
         if self.pos.phase < 6 {
-            return 0;
+            return (0, 0);
         }
         let occ = self.pos.occupancy();
         let opp = side.flip();
@@ -332,7 +332,7 @@ impl<'a> Worker<'a> {
         let opp_zone = king_attacks(opp_king) | (1u64 << opp_king.index());
         let own_zone = king_attacks(own_king) | (1u64 << own_king.index());
 
-        let score_side = |att: Color, zone: u64| -> Score {
+        let score_side = |att: Color, zone: u64| -> i32 {
             let mut danger = 0i32;
             let mut b = self.pos.piece_bb(att, PieceType::Knight);
             while b != 0 {
@@ -365,12 +365,19 @@ impl<'a> Worker<'a> {
             danger
         };
 
-        let my_d = score_side(side, opp_zone);
-        let op_d = score_side(opp, own_zone);
-        // Asymmetric APEX flare: rewards launching fierce attacks slightly more than pure defense
-        let raw_diff = my_d * 11 - op_d * 9;
+        (score_side(side, opp_zone), score_side(opp, own_zone))
+    }
+
+    /// Strictly antisymmetric king-zone attack pressure (zero phantom tempo bias).
+    #[inline]
+    fn king_pressure(&self, side: Color) -> Score {
+        let (my_d, op_d) = self.king_danger_pair(side);
+        if my_d == op_d {
+            return 0;
+        }
+        let raw_diff = (my_d - op_d) * 10;
         let phase_scale = (self.pos.phase.min(24) as i32) * raw_diff / 24;
-        (phase_scale * self.aggression / 100).clamp(-90, 90)
+        (phase_scale * self.aggression / 100).clamp(-80, 80)
     }
 
     #[inline(always)]
@@ -382,15 +389,7 @@ impl<'a> Worker<'a> {
         };
         if self.aggression > 0 {
             let bonus = self.king_pressure(self.pos.side);
-            // Keep queens on for sharp tactical chaos when attacking!
-            let queens = self.pos.piece_bb(self.pos.side, PieceType::Queen) != 0
-                && self.pos.piece_bb(self.pos.side.flip(), PieceType::Queen) != 0;
-            let q_spark = if queens && self.pos.phase >= 14 {
-                (self.aggression / 10).min(8)
-            } else {
-                0
-            };
-            (base + bonus + q_spark).clamp(-MATE_BOUND + 50, MATE_BOUND - 50)
+            (base + bonus).clamp(-MATE_BOUND + 50, MATE_BOUND - 50)
         } else {
             base
         }
@@ -654,18 +653,25 @@ impl<'a> Worker<'a> {
             true
         };
 
+        // Lightweight AEGIS danger guard: only skip NMP when enemy has a huge mating attack
+        let own_danger = if !PV && !in_check && !is_singular && depth >= 3 && self.pos.phase >= 12 {
+            self.king_danger_pair(self.pos.side).1
+        } else {
+            0
+        };
+
         // 3. Pre-move pruning (non-PV, not in check, not singular search)
         if !PV && !in_check && !is_singular && !is_mate_score(beta) && self.pos.halfmove < 88 {
             // Reverse Futility Pruning (RFP)
-            if depth <= 8 {
-                let rfp_margin = 72 * depth - if improving { 50 } else { 0 };
+            if depth <= 8 && own_danger < 14 {
+                let rfp_margin = 76 * depth - if improving { 48 } else { 0 };
                 if static_eval - rfp_margin >= beta {
                     return static_eval;
                 }
             }
 
             // Razoring
-            if depth <= 3 && static_eval + 170 + 165 * depth <= alpha {
+            if depth <= 3 && own_danger < 14 && static_eval + 170 + 165 * depth <= alpha {
                 let q = self.qsearch(alpha, beta, ply);
                 if q <= alpha {
                     return q;
@@ -675,6 +681,7 @@ impl<'a> Worker<'a> {
             // Null-Move Pruning (NMP) with adaptive reduction & verification search
             if allow_null
                 && depth >= 3
+                && own_danger < 16
                 && static_eval >= beta
                 && self.pos.has_non_pawn_material(self.pos.side)
                 && self.pos.phase >= 2
@@ -696,7 +703,8 @@ impl<'a> Worker<'a> {
                     if is_mate_score(null_score) {
                         return beta;
                     }
-                    if depth >= 10 {
+                    let verify_depth = if own_danger >= 10 { 8 } else { 10 };
+                    if depth >= verify_depth {
                         let verify = self.negamax::<false>(depth - r, beta - 1, beta, ply, false, false);
                         if verify >= beta {
                             return verify;
@@ -810,12 +818,11 @@ impl<'a> Worker<'a> {
                 }
             }
 
-            // 6. Singular Extensions (conservative margin + Multi-Cut, no tree explosion)
+            // 6. Singular Extensions (active on PV nodes at depth >= 10 + conservative Multi-Cut on non-PV)
             let mut extension = 0;
             self.double_exts[ply + 1] = self.double_exts[ply];
             if !is_root
                 && !is_singular
-                && !PV
                 && depth >= 10
                 && mv == tt_move
                 && ply < MAX_PLY / 2
@@ -834,14 +841,14 @@ impl<'a> Worker<'a> {
                             return 0;
                         }
                         if s_score < s_beta {
-                            if (PV || tt_pv) && !in_check && s_score < s_beta - 36 && self.double_exts[ply] < 5 {
+                            if !PV && tt_pv && !in_check && s_score < s_beta - 42 && self.double_exts[ply] < 4 {
                                 extension = 2;
                                 self.double_exts[ply + 1] = self.double_exts[ply] + 1;
                             } else {
                                 extension = 1;
                                 self.double_exts[ply + 1] = self.double_exts[ply];
                             }
-                        } else if s_beta >= beta {
+                        } else if !PV && s_beta >= beta {
                             return s_beta;
                         }
                     }
@@ -889,14 +896,14 @@ impl<'a> Worker<'a> {
                     if !in_check && raw_eval != INF && (static_eval - raw_eval).abs() > 75 {
                         r_frac -= 320;
                     }
-                    // APEX King-Hunt LMR: dig deeper when quiet moves march into the enemy king zone!
+                    // AEGIS-APEX King-Zone LMR: dig deeper when quiet moves march into enemy king zone
                     if self.aggression > 0 {
-                        let opp_k = self.pos.king_sq(self.pos.side).index();
                         let to_i = mv.to_sq().index();
+                        let opp_k = self.pos.king_sq(self.pos.side).index();
                         let df = ((opp_k & 7) as i32 - (to_i & 7) as i32).abs();
                         let dr = ((opp_k >> 3) as i32 - (to_i >> 3) as i32).abs();
                         if df <= 2 && dr <= 2 {
-                            r_frac -= (self.aggression * 14).min(520);
+                            r_frac -= (self.aggression * 14).min(460);
                         }
                     }
                     let hist = self.h.quiet_score(
@@ -917,8 +924,8 @@ impl<'a> Worker<'a> {
 
                 // Deeper/shallower adjusted re-search if reduced search beat alpha (Stockfish standard)
                 if score > alpha && r > 0 {
-                    let do_deeper = score > best_score + 42 + 2 * new_depth;
-                    let do_shallower = score < best_score + new_depth;
+                    let do_deeper = best_score > -MATE_BOUND && score > best_score + 42 + 2 * new_depth;
+                    let do_shallower = best_score > -MATE_BOUND && score < best_score + new_depth;
                     let res_depth = (new_depth + do_deeper as i32 - do_shallower as i32).max(0);
                     score = -self.negamax::<false>(res_depth, -alpha - 1, -alpha, ply + 1, true, !cut_node);
                 }

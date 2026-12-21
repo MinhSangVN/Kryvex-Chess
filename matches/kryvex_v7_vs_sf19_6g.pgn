@@ -1,0 +1,70 @@
+[Event "Kryvex 7.0 AEGIS vs Stockfish 19 (6-Game Showdown)"]
+[Site "?"]
+[Date "2026.12.21"]
+[Round "1"]
+[White "Kryvex 7.0 AEGIS"]
+[Black "Stockfish 19"]
+[Result "0-1"]
+[Opening "Sicilian Dragon: Yugoslav"]
+
+1. e4 c5 2. Nf3 d6 3. d4 cxd4 4. Nxd4 Nf6 5. Nc3 g6 6. Be3 Bg7 7. f3 Nc6 8. Qd2 h5 9. O-O-O Bd7 10. Kb1 a6 11. Nxc6 Bxc6 12. Bc4 b5 13. Bb3 Qc7 14. Rhe1 O-O 15. a3 a5 16. Ne2 a4 17. Ba2 b4 18. axb4 a3 19. Bd4 axb2 20. Bxb2 Rfb8 21. Nf4 Qa7 22. Bb3 Nxe4 23. Qd4 Bxd4 24. Bxd4 Nc3+ 25. Bxc3 Rxb4 26. Ne2 Qa2+ 27. Kc1 Rxb3 28. cxb3 Qxb3 29. Rd2 Ba4 30. Rb2 Qd5 31. Rd2 Qc5 32. Ra2 e5 33. h4 Qe3+ 34. Kb1 Qd3+ 35. Ka1 Ra6 36. f4 Bb3 37. Ra5 Be6 38. Kb2 Rb6+ 39. Ka1 Bf5 40. Bb2 Ra6 41. Nc3 Rxa5+ 42. Na2 Qb3 43. Ba3 Rxa3 44. Re2 Qb1# 0-1
+
+
+[Event "Kryvex 7.0 AEGIS vs Stockfish 19 (6-Game Showdown)"]
+[Site "?"]
+[Date "2026.12.21"]
+[Round "2"]
+[White "Stockfish 19"]
+[Black "Kryvex 7.0 AEGIS"]
+[Result "1-0"]
+[Opening "King's Indian: Classical"]
+
+1. d4 Nf6 2. c4 g6 3. Nc3 Bg7 4. e4 d6 5. Nf3 O-O 6. Be2 e5 7. Be3 exd4 8. Nxd4 a6 9. f3 c5 10. Nc2 Nc6 11. Qd2 Be6 12. Rd1 Ne5 13. Na3 Qb6 14. O-O Rfd8 15. Bg5 Qb4 16. f4 Nxc4 17. Bxc4 Bxc4 18. Nxc4 Qxc4 19. e5 Ne8 20. Bxd8 Rxd8 21. Kh1 Qb4 22. Qf2 Qb6 23. Nd5 Qb5 24. f5 Bxe5 25. fxg6 f6 26. Ne7+ Kg7 27. gxh7 Kxh7 28. Qf5+ Kg7 29. Qe6 Nc7 30. Nf5+ Kh8 31. Qf7 Rd7 32. Ne7 Rxe7 33. Qf8+ Kh7 34. Qxe7+ Kg6 35. Qxc7 Qxb2 36. Rd3 Qb5 37. Rdf3 Qc4 38. Qd7 b5 39. Qf5+ Kf7 40. Rh3 Qxf1+ 41. Qxf1 Ke6 42. g4 c4 43. Qf3 d5 44. Qf5+ Kd6 45. g5 d4 46. gxf6 d3 47. Rh6 Kd5 48. f7 Kd4 49. f8=Q Kc3 50. Qxe5+ Kc2 51. Qf2+ d2 52. Qff5+ Kc1 53. Qa1# 1-0
+
+
+[Event "Kryvex 7.0 AEGIS vs Stockfish 19 (6-Game Showdown)"]
+[Site "?"]
+[Date "2026.12.21"]
+[Round "3"]
+[White "Kryvex 7.0 AEGIS"]
+[Black "Stockfish 19"]
+[Result "0-1"]
+[Opening "Italian: Two Knights Attack"]
+
+1. e4 e5 2. Nf3 Nc6 3. Bc4 Nf6 4. d3 Bc5 5. c3 a6 6. O-O Ba7 7. d4 d6 8. dxe5 Nxe5 9. Nxe5 dxe5 10. Qxd8+ Kxd8 11. Nd2 Ke7 12. Nf3 Nd7 13. a4 f6 14. Rd1 Rd8 15. b4 Nb6 16. Rxd8 Kxd8 17. Bg8 Bd7 18. a5 Nc8 19. Bxh7 Nd6 20. Nd2 Ke7 21. Bg6 Nb5 22. Bb2 Rd8 23. Nf3 Nd6 24. Rd1 Be8 25. Bxe8 Kxe8 26. Re1 Nc4 27. Ba1 Nd2 28. h4 Rd3 29. Nxd2 Rxd2 30. Rf1 Re2 31. g3 c5 32. Kg2 c4 33. Kf3 Rd2 34. g4 Kd7 35. g5 Ke6 36. gxf6 Kxf6 37. Kg3 Ra2 38. f4 Be3 39. f5 Bf4+ 40. Kg4 Rg2+ 41. Kf3 Rg3+ 42. Kf2 Rd3 43. h5 Rd2+ 44. Kf3 Rd3+ 45. Kf2 Be3+ 46. Ke2 Bh6 47. Re1 Bg5 48. b5 axb5 49. Rb1 Re3+ 50. Kf2 Rxe4 51. Rxb5 Kxf5 52. Rxb7 Rh4 53. Kg2 Bf4 54. Bb2 Rxh5 55. a6 Rh2+ 56. Kf1 Be3 57. Ke1 g5 58. Rb5 Ke4 59. Rb7 Kf3 60. Kd1 Rd2+ 61. Ke1 Rd6 62. Rf7+ Bf4 63. a7 Ra6 64. Rh7 g4 65. Rh1 g3 66. Rf1+ Kg4 67. Rg1 Rxa7 68. Kd1 Be3 69. Rg2 Kf3 70. Rxg3+ Kxg3 71. Kc2 e4 72. Kb1 Bf4 73. Bc1 Bxc1 74. Kxc1 e3 75. Kc2 e2 76. Kd2 Kf3 77. Ke1 Ra1+ 78. Kd2 e1=Q+ 79. Kc2 Qc1# 0-1
+
+
+[Event "Kryvex 7.0 AEGIS vs Stockfish 19 (6-Game Showdown)"]
+[Site "?"]
+[Date "2026.12.21"]
+[Round "4"]
+[White "Stockfish 19"]
+[Black "Kryvex 7.0 AEGIS"]
+[Result "1-0"]
+[Opening "Queen's Gambit Declined"]
+
+1. d4 d5 2. c4 e6 3. Nc3 Nf6 4. Bg5 Be7 5. e3 O-O 6. Nf3 h6 7. Bxf6 Bxf6 8. Rc1 c6 9. Bd3 Nd7 10. O-O dxc4 11. Bxc4 e5 12. d5 Nb6 13. b3 Bf5 14. dxc6 bxc6 15. e4 Bg6 16. Bd3 Qe7 17. Qe2 a5 18. h3 Qb4 19. Nb1 Rfc8 20. Rc2 Nd5 21. a3 Qe7 22. exd5 e4 23. Ba6 Rd8 24. Nh2 cxd5 25. Rc6 d4 26. Ng4 d3 27. Qe1 Bg5 28. Bc4 Rd6 29. Rxd6 Qxd6 30. Nc3 d2 31. Qe2 Qd4 32. Nd5 a4 33. Nge3 axb3 34. Bxb3 Rb8 35. Bc4 Rb2 36. g3 h5 37. h4 Bd8 38. Rd1 Kh7 39. a4 Ba5 40. Kg2 Bd8 41. Bb5 Ba5 42. Nf4 Ra2 43. Nxh5 Bc7 44. Bc4 Rb2 45. Qg4 Qc5 46. Bxf7 Qxh5 47. Qxh5+ Bxh5 48. Bxh5 Bb8 49. Nc4 Rb4 50. Bf7 Rxa4 51. Rxd2 Ra7 52. Rd8 Rxf7 53. Rxb8 Re7 54. Ne3 Rf7 55. Rb5 Re7 56. Rb6 Re5 57. g4 g6 58. Kg3 Ra5 59. g5 Kg7 60. Rb4 Re5 61. Rb7+ Kf8 62. Rb6 Kg7 63. Kf4 Ra5 64. h5 Rxg5 65. Kxg5 gxh5 66. Rb7+ Kf8 67. Kf6 Ke8 68. Nf5 Kd8 69. Nd6 e3 70. Ke6 exf2 71. Rd7# 1-0
+
+
+[Event "Kryvex 7.0 AEGIS vs Stockfish 19 (6-Game Showdown)"]
+[Site "?"]
+[Date "2026.12.21"]
+[Round "5"]
+[White "Kryvex 7.0 AEGIS"]
+[Black "Stockfish 19"]
+[Result "1/2-1/2"]
+[Opening "Grunfeld: Exchange Attack"]
+
+1. d4 Nf6 2. c4 g6 3. Nc3 d5 4. cxd5 Nxd5 5. e4 Nxc3 6. bxc3 Bg7 7. Bc4 c5 8. Ne2 Nc6 9. Be3 O-O 10. O-O b6 11. dxc5 Qc7 12. Nd4 Ne5 13. Nb5 Qb8 14. Be2 bxc5 15. Bxc5 a6 16. Nd4 Qc7 17. Nb3 a5 18. Bd4 a4 19. Nc5 Rd8 20. Qc1 Ng4 21. Bxg4 Bxg4 22. h3 Bxh3 23. gxh3 e5 24. Be3 Bf8 25. Bg5 Bxc5 26. Bxd8 Qxd8 27. Qd1 Qg5+ 28. Qg4 Qd2 29. Qg3 Re8 30. Kg2 Re6 31. Qf3 Kg7 32. Rfd1 Qb2 33. Rdb1 Qd2 34. Rd1 Qb2 35. Rdb1 Qd2 1/2-1/2
+
+
+[Event "Kryvex 7.0 AEGIS vs Stockfish 19 (6-Game Showdown)"]
+[Site "?"]
+[Date "2026.12.21"]
+[Round "6"]
+[White "Stockfish 19"]
+[Black "Kryvex 7.0 AEGIS"]
+[Result "1-0"]
+[Opening "Ruy Lopez: Marshall Style"]
+
+1. e4 e5 2. Nf3 Nc6 3. Bb5 a6 4. Ba4 Nf6 5. O-O Be7 6. Re1 b5 7. Bb3 d6 8. c3 O-O 9. h3 Nb8 10. d4 Nbd7 11. Nbd2 Bb7 12. Bc2 c5 13. d5 c4 14. b4 a5 15. a4 axb4 16. cxb4 Nb6 17. a5 Nbxd5 18. exd5 Nxd5 19. Be4 Qc7 20. Bxd5 Bxd5 21. Ne4 Bc6 22. Nc3 Qb7 23. Re2 Bf6 24. Raa2 Rfd8 25. Rad2 Be7 26. Nd5 Bxd5 27. Rxd5 h6 28. Ne1 Qc6 29. Be3 Rdb8 30. Nc2 Ra6 31. Re1 Bf6 32. Qf3 Re8 33. Qe4 Rb8 34. Red1 h5 35. Qf5 Be7 36. Qxh5 g6 37. Qg4 Re8 38. h4 c3 39. h5 Kg7 40. hxg6 fxg6 41. f4 Qc4 42. Qd7 Qc8 43. Qxc8 Rxc8 44. fxe5 dxe5 45. Rxe5 Bxb4 46. Nxb4 c2 47. Nxc2 Rxc2 48. Rxb5 Rc7 49. Bd4+ Kh7 50. Rd3 Kg8 51. Rb8+ Kf7 52. Rf3+ Ke7 53. Rb1 Ke8 54. Rb8+ Ke7 55. Rb1 Ke8 56. Rh3 Kd7 57. Bb6 Rc4 58. Re1 Rg4 59. Rd3+ Kc6 60. Re5 Ra8 61. Be3 Kb7 62. Rb5+ Ka6 63. Rb1 Re4 64. Rd6+ Kxa5 65. Bd2+ Ka4 66. Rdb6 Re3 67. Bxe3 Re8 68. Ra1# 1-0

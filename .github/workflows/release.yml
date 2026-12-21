@@ -24,7 +24,7 @@ jobs:
         run: cargo run --release -- bench 10
 
   build-release:
-    name: Build (${{ matrix.target }})
+    name: Build (${{ matrix.artifact }})
     if: startsWith(github.ref, 'refs/tags/v')
     needs: test
     runs-on: ${{ matrix.os }}
@@ -34,14 +34,27 @@ jobs:
         include:
           - os: ubuntu-latest
             target: x86_64-unknown-linux-gnu
-            artifact: kryvex-linux-x86_64
+            rustflags: ""
+            artifact: kryvex-linux-x86_64-portable
+            ext: ""
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+            rustflags: "-C target-cpu=x86-64-v3"
+            artifact: kryvex-linux-x86_64-avx2
+            ext: ""
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+            rustflags: "-C target-cpu=x86-64-v4"
+            artifact: kryvex-linux-x86_64-avx512
             ext: ""
           - os: windows-latest
             target: x86_64-pc-windows-msvc
-            artifact: kryvex-windows-x86_64
+            rustflags: "-C target-cpu=x86-64-v3"
+            artifact: kryvex-windows-x86_64-avx2
             ext: ".exe"
           - os: macos-latest
             target: aarch64-apple-darwin
+            rustflags: ""
             artifact: kryvex-macos-arm64
             ext: ""
     steps:
@@ -51,13 +64,15 @@ jobs:
           targets: ${{ matrix.target }}
       - uses: Swatinem/rust-cache@v2
       - name: Build release binary
-        run: cargo build --release --target ${{ matrix.target }}
+        env:
+          RUSTFLAGS: ${{ matrix.rustflags }}
+        run: cargo build --release --bin kryvex --target ${{ matrix.target }}
       - name: Package binary
         shell: bash
         run: |
-          mkdir -p dist
-          cp "target/${{ matrix.target }}/release/kryvex${{ matrix.ext }}" "dist/${{ matrix.artifact }}${{ matrix.ext }}"
-          cp assets/kryvex.nnue dist/kryvex.nnue
+          mkdir -p dist/assets
+          cp "target/${{ matrix.target }}/release/kryvex${{ matrix.ext }}" "dist/kryvex${{ matrix.ext }}"
+          cp assets/kryvex.nnue assets/lichess_openings.txt assets/LICHESS_OPENINGS_LICENSE.txt dist/assets/
           cp README.md LICENSE dist/
           tar -czf "${{ matrix.artifact }}.tar.gz" -C dist .
       - uses: actions/upload-artifact@v4
@@ -75,8 +90,12 @@ jobs:
         with:
           path: artifacts
           merge-multiple: true
-      - name: Create Release
+      - name: Generate checksums
+        run: (cd artifacts && sha256sum *.tar.gz > SHA256SUMS.txt)
+      - name: Create or update Release
         uses: softprops/action-gh-release@v2
         with:
-          files: artifacts/*.tar.gz
+          files: |
+            artifacts/*.tar.gz
+            artifacts/SHA256SUMS.txt
           generate_release_notes: true

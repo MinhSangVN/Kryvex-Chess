@@ -5,7 +5,7 @@ Kryvex 5.0 vs Stockfish 19 — 6-Game Final Boss Showdown
 
 Features:
 - Watchable community-friendly move pace (~0.5s book, ~0.88s normal, ~1.25s tactic/check, 2.6s mate hold)
-- Smooth cubic-eased piece glide animations on authentic Chess.com green board + neo pieces
+- Smooth cubic-eased piece glide animations on clean green board + neo pieces
 - Dual animated Final-Boss fighter cards (Kryvex 5.0 vs Stockfish 19) with live RMS equalizer bars
 - Frame-synced mastered English boss dialogue with high-contrast color-coded subtitles
 - Live spring-smoothed eval bar, sparkline evaluation graph, telemetry & 6-game scoreboard
