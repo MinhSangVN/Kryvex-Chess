@@ -182,7 +182,13 @@ When a version tag (`v*`) is pushed, GitHub Actions (`.github/workflows/release.
 | **2800** | **1.5 – 2.5** | 1 – 1 – 2 | **37.5%** *(−89 Elo)* | d15.0 / 1.38M vs d25.2 / 470k |
 | **3000** | **0.5 – 3.5** | 0 – 1 – 3 | **12.5%** *(−338 Elo)* | d16.3 / 1.28M vs d26.9 / 474k |
 
-*Honest note:* With `4` games per bracket (±100–200 Elo noise), **Kryvex 5.0** lands around **`~2775–2825 Elo`** and scores Kryvex's **first-ever half-point against SF19-3000** (`0.5–3.5`, up from `0.0–4.0`). Consistently crossing **3000+ Elo** requires **King-bucketed / threat-input NNUE** trained on **50M–1B+ positions** (e.g., Bullet on GPU), beyond the compute budget of a 2-vCPU CPU-only sandbox.
+### 6-Game Final Boss Showdown Video vs Full Uncapped Stockfish 19 (`500 ms/move`)
+
+- **16:9 Broadcast Video (English, Dual Final-Boss AI Voices, `1280×720`, `7:01`, `16.2 MB`):** [`video/kryvex_v5_vs_stockfish19_6games.mp4`](video/kryvex_v5_vs_stockfish19_6games.mp4)
+- **Raw Data:** [`matches/kryvex_v5_vs_sf19_6g.pgn`](matches/kryvex_v5_vs_sf19_6g.pgn) &bull; [`matches/kryvex_v5_vs_sf19_6g.json`](matches/kryvex_v5_vs_sf19_6g.json)
+- **Final Score:** **Kryvex 5.0 `0.0 – 6.0` Stockfish 19** (`W:0  D:0  L:6`) — includes a **74-move Queen's Gambit Declined battle** (`67/148` plies balanced) and **`d17.0 @ 1.84M NPS`** in the Grünfeld Defense.
+
+*Honest note:* An experimental `Kryvex 6.0` horizontal king-file mirroring prototype (`KRVN v4`, no king-bucket split) achieved `val_loss=0.002401` across 60 epochs on `1.39M` positions but regressed **`4.0–8.0` (`-120 Elo`)** head-to-head against Kryvex 5.0 due to lost center/bishop-color/opposite-castling asymmetry; it was reverted cleanly. With `4` games per bracket (±100–200 Elo noise), **Kryvex 5.0** lands around **`~2775–2825 Elo`** and scores Kryvex's **first-ever half-point against SF19-3000** (`0.5–3.5`, up from `0.0–4.0`). Consistently crossing **3000+ Elo** requires **King-bucketed / threat-input NNUE** trained on **50M–1B+ positions** (e.g., Bullet on GPU), beyond the compute budget of a 2-vCPU CPU-only sandbox.
 
 ---
 
