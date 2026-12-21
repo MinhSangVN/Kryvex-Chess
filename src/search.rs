@@ -664,7 +664,7 @@ impl<'a> Worker<'a> {
 
         // 3. Pre-move pruning (non-PV, not in check, not singular search)
         if !PV && !in_check && !is_singular && !is_mate_score(beta) && self.pos.halfmove < 88 {
-            // Reverse Futility Pruning (RFP) — Reckless-style CorrHist-uncertainty & blended return
+            // Reverse Futility Pruning (RFP) — CorrHist-uncertainty scaling & blended return
             if depth <= 8 && own_danger < 14 {
                 let rfp_margin = 76 * depth + (corr_abs * 2) / 3 - if improving { 48 } else { 0 };
                 if static_eval - rfp_margin >= beta {
@@ -854,7 +854,7 @@ impl<'a> Worker<'a> {
                         } else if !PV && s_beta >= beta {
                             return (s_beta + 2 * beta) / 3;
                         } else if !PV && (score_from_tt(e.score, ply) >= beta || cut_node) {
-                            // Reckless-style negative extension when TT move isn't singular
+                            // Negative extension when TT move isn't singular
                             extension = -1;
                         }
                     }
@@ -905,7 +905,7 @@ impl<'a> Worker<'a> {
                     if !in_check && raw_eval != INF && (static_eval - raw_eval).abs() > 75 {
                         r_frac -= 320;
                     }
-                    // Reckless-style CorrHist uncertainty: search deeper when NNUE is uncertain
+                    // CorrHist uncertainty: search deeper when NNUE is uncertain
                     r_frac -= (corr_abs * 6).min(1200);
                     // AEGIS-APEX King-Zone LMR: dig deeper when quiet moves march into enemy king zone
                     if self.aggression > 0 {

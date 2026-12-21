@@ -1,10 +1,10 @@
-# Training Kryvex on GPU with Bullet (Reckless-style)
+# Training Kryvex on GPU with Bullet
 
-Top Rust chess engines such as **Reckless** (~3833 SPCC) train their NNUE networks using **[Bullet](https://github.com/jw1912/bullet)** on GPUs across **50M–1B+ self-play positions**.
+Modern high-speed NNUE trainers such as **[Bullet](https://github.com/jw1912/bullet)** train networks on GPUs across **50M–1B+ self-play positions**.
 
 Kryvex's current CPU trainer (`src/bin/train_nnue.rs`) trains a `(768 -> 512) x 2 -> 8` SCReLU network on ~1.7M positions in ~6 minutes on 2 vCPUs. To push past **3300–3500+ Elo**, GPU training with Bullet gives **50–200× higher throughput** and unlocks:
 
-1. **King-Bucketed Input Features (`10` horizontal-mirrored buckets)** — matching Reckless's exact bucket symmetry (`a-d` mirrored with `e-h`):
+1. **King-Bucketed Input Features (`10` horizontal-mirrored buckets)** — symmetric horizontal mirroring (`a-d` mirrored with `e-h`):
    ```
    [0, 1, 2, 3, 3, 2, 1, 0,
     4, 5, 6, 7, 7, 6, 5, 4,

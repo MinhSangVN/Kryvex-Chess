@@ -1,4 +1,4 @@
-//! Staged move ordering inspired by Stockfish, Reckless, and Viridithas.
+//! Staged move ordering for Kryvex.
 //!
 //! Order:
 //! 1. TT move
@@ -30,7 +30,7 @@ pub struct SearchHeuristics {
     pub countermoves: [[Move; 64]; 12],
     /// Butterfly history: [color][from][to]
     pub history: [[[i32; 64]; 64]; 2],
-    /// Pawn-structure-indexed quiet history: [pawn_key & 511][piece][to] (Reckless / SF style)
+    /// Pawn-structure-indexed quiet history: [pawn_key & 511][piece][to]
     pub pawn_history: Box<[[[i16; 64]; 12]; PAWN_HIST_SIZE]>,
     /// Capture history: [piece][to][captured_pt]
     pub cap_history: [[[i32; 6]; 64]; 12],
@@ -267,7 +267,7 @@ impl SearchHeuristics {
             }
         }
         let corr = (num / den).clamp(-160, 160);
-        // Reckless-style smooth 50-move draw dampening prevents blind walks into draws
+        // Smooth 50-move draw dampening prevents blind walks into draws
         let hmc = pos.halfmove.min(100) as i32;
         let scaled_raw = (raw_eval * (200 - hmc)) / 200;
         ((scaled_raw + corr).clamp(-29_000, 29_000), corr)

@@ -12,7 +12,7 @@ use crate::position::Position;
 use crate::search::{search, EngineOptions, SearchLimits};
 use crate::tt::TranspositionTable;
 
-pub const ENGINE_NAME: &str = "Kryvex 8.1 RECKLESS";
+pub const ENGINE_NAME: &str = "Kryvex 9.0";
 pub const ENGINE_AUTHOR: &str = "Kryvex Chess Contributors";
 
 /// Standard benchmark FEN suite covering openings, sharp middlegames, tactics, and endgames.
