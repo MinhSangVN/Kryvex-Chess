@@ -18,8 +18,9 @@ const MVV_LVA_ATTACKER: [i32; 6] = [10, 32, 34, 50, 97, 100];
 const MAX_HISTORY: i32 = 16_384;
 const CORRHIST_SIZE: usize = 16_384;
 const CORRHIST_MASK: usize = CORRHIST_SIZE - 1;
-const CORRHIST_LIMIT: i32 = 2048;
 const CORRHIST_SCALE: i32 = 256;
+// Maximum per-table correction: ±160 cp (was effectively capped at ±21 cp!)
+const CORRHIST_ENTRY_MAX: i32 = 160 * CORRHIST_SCALE;
 
 pub struct SearchHeuristics {
     pub killers: [[Move; 2]; MAX_PLY],
@@ -36,6 +37,8 @@ pub struct SearchHeuristics {
     pub minor_corrhist: Box<[[i32; CORRHIST_SIZE]; 2]>,
     /// Non-pawn major-piece correction history (Rooks & Queens)
     pub major_corrhist: Box<[[i32; CORRHIST_SIZE]; 2]>,
+    /// 1-ply continuation correction history: [color][prev_piece][prev_to]
+    pub cont_corrhist: Box<[[[i32; 64]; 12]; 2]>,
 }
 
 impl Default for SearchHeuristics {
@@ -66,6 +69,7 @@ impl SearchHeuristics {
             let ptr = std::alloc::alloc_zeroed(layout) as *mut [[i32; CORRHIST_SIZE]; 2];
             Box::from_raw(ptr)
         };
+        let cont_ch = Box::new([[[0i32; 64]; 12]; 2]);
         SearchHeuristics {
             killers: [[Move::NONE; 2]; MAX_PLY],
             countermoves: [[Move::NONE; 64]; 12],
@@ -75,6 +79,7 @@ impl SearchHeuristics {
             pawn_corrhist: pawn_ch,
             minor_corrhist: minor_ch,
             major_corrhist: major_ch,
+            cont_corrhist: cont_ch,
         }
     }
 
@@ -212,38 +217,67 @@ impl SearchHeuristics {
         (k as usize) & CORRHIST_MASK
     }
 
-    /// Correct raw static evaluation using learned pawn, minor, & major correction histories.
+    /// Correct raw static evaluation using pawn, minor, major, & continuation correction histories.
     #[inline]
-    pub fn correct_eval(&self, pos: &Position, raw_eval: Score) -> Score {
+    pub fn correct_eval(
+        &self,
+        pos: &Position,
+        raw_eval: Score,
+        prev1: Option<(usize, usize)>,
+    ) -> Score {
         let c = pos.side as usize;
         let p_idx = (pos.pawn_hash as usize) & CORRHIST_MASK;
         let m_idx = Self::minor_key(pos);
         let j_idx = Self::major_key(pos);
-        let corr = (self.pawn_corrhist[c][p_idx] * 2
-            + self.minor_corrhist[c][m_idx]
-            + self.major_corrhist[c][j_idx])
-            / (CORRHIST_SCALE * 3);
+        let mut num = self.pawn_corrhist[c][p_idx] * 3
+            + self.minor_corrhist[c][m_idx] * 2
+            + self.major_corrhist[c][j_idx] * 2;
+        let mut den = 7 * CORRHIST_SCALE;
+        if let Some((pp, pt)) = prev1 {
+            if pp < 12 && pt < 64 {
+                num += self.cont_corrhist[c][pp][pt] * 2;
+                den += 2 * CORRHIST_SCALE;
+            }
+        }
+        let corr = (num / den).clamp(-160, 160);
         (raw_eval + corr).clamp(-29_000, 29_000)
     }
 
-    /// Update correction histories from the residual `(search_score - static_eval)`.
+    /// Update correction histories from the residual `(search_score - raw_eval)`.
     #[inline]
-    pub fn update_corrhist(&mut self, pos: &Position, depth: i32, diff: Score) {
+    pub fn update_corrhist(
+        &mut self,
+        pos: &Position,
+        depth: i32,
+        diff: Score,
+        prev1: Option<(usize, usize)>,
+    ) {
         let c = pos.side as usize;
         let weight = (depth + 1).min(16);
-        let scaled_diff = (diff * CORRHIST_SCALE).clamp(-CORRHIST_LIMIT * 4, CORRHIST_LIMIT * 4);
+        let scaled_diff = (diff * CORRHIST_SCALE).clamp(-CORRHIST_ENTRY_MAX, CORRHIST_ENTRY_MAX);
         let p_idx = (pos.pawn_hash as usize) & CORRHIST_MASK;
         let m_idx = Self::minor_key(pos);
         let j_idx = Self::major_key(pos);
 
         let pe = &mut self.pawn_corrhist[c][p_idx];
-        *pe = ((*pe * (256 - weight) + scaled_diff * weight) / 256).clamp(-CORRHIST_LIMIT * 8, CORRHIST_LIMIT * 8);
+        *pe = ((*pe * (256 - weight) + scaled_diff * weight) / 256)
+            .clamp(-CORRHIST_ENTRY_MAX, CORRHIST_ENTRY_MAX);
 
         let me = &mut self.minor_corrhist[c][m_idx];
-        *me = ((*me * (256 - weight) + scaled_diff * weight) / 256).clamp(-CORRHIST_LIMIT * 8, CORRHIST_LIMIT * 8);
+        *me = ((*me * (256 - weight) + scaled_diff * weight) / 256)
+            .clamp(-CORRHIST_ENTRY_MAX, CORRHIST_ENTRY_MAX);
 
         let je = &mut self.major_corrhist[c][j_idx];
-        *je = ((*je * (256 - weight) + scaled_diff * weight) / 256).clamp(-CORRHIST_LIMIT * 8, CORRHIST_LIMIT * 8);
+        *je = ((*je * (256 - weight) + scaled_diff * weight) / 256)
+            .clamp(-CORRHIST_ENTRY_MAX, CORRHIST_ENTRY_MAX);
+
+        if let Some((pp, pt)) = prev1 {
+            if pp < 12 && pt < 64 {
+                let ce = &mut self.cont_corrhist[c][pp][pt];
+                *ce = ((*ce * (256 - weight) + scaled_diff * weight) / 256)
+                    .clamp(-CORRHIST_ENTRY_MAX, CORRHIST_ENTRY_MAX);
+            }
+        }
     }
 }
 

@@ -19,7 +19,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/MinhSangVN/Kryvex-Chess/releases/latest"><strong>⬇ Download Latest Release (v7.1.0)</strong></a>
+  <a href="https://github.com/MinhSangVN/Kryvex-Chess/releases/latest"><strong>⬇ Download Latest Release (v8.0.0)</strong></a>
   &nbsp;&bull;&nbsp;
   <a href="#quick-start">Quick Start</a>
   &nbsp;&bull;&nbsp;
@@ -49,16 +49,15 @@ Download the latest ready-to-play release from the **[GitHub Releases](https://g
 
 ---
 
-## Highlights — Kryvex 7.1 AEGIS (Gen 7.0 NNUE)
+## Highlights — Kryvex 8.0 TITAN (512/512 Alive BCE NNUE + CorrHist±160)
 
-**Kryvex 7.1 AEGIS** pairs the hardened `AEGIS` search with **Gen 7.0**, a brand-new pure-NNUE self-distilled `(768 → 512)×2 → 8` network (`786 KB`) trained on **1,859,442 unique quiet positions** (**3.69M effective training samples** with horizontal mirror augmentation; dropped all old classical HCE positions so every label comes from NNUE self-play!):
+**Kryvex 8.0 TITAN** delivers a **~+200 Elo measured jump** over `7.1 AEGIS` through two major breakthroughs — fixing a hidden dead-neuron collapse in the NNUE trainer and unlocking full-range Continuation Correction History:
 
-- **Gen 7.0 NNUE (`+44 Elo` vs Gen 5.1):** Scores **`13.5 – 10.5`** (`W:9 D:9 L:6`) in 24 paired games vs Gen 5.1, cuts `bench 12` nodes by **`−24.6%`**, and achieves Kryvex's **best-ever score vs `SF19-3000` (`1.0 – 3.0`, 2 draws, `−191 Elo`)**.
-- **Strictly Zero-Sum King-Pressure Evaluation:** Eliminates non-antisymmetric phantom tempo bias from `raw_eval()` and removes the asymmetric queen-bias term so `NMP`, `RFP`, and `Razoring` evaluate king safety symmetrically and accurately.
-- **AEGIS King-Danger Pruning Guards:** Tracks incoming danger around our own king to skip reckless `RFP`, `Razoring`, and unverified `NMP` during heavy mating attacks — cutting blunder swings in half against full Stockfish 19.
-- **PV Singular Extensions (`depth >= 10`):** Activates singular extensions on Principal Variation nodes (previously skipped) to find forced tactical defenses and deep mating shots.
-- **Aggressive Personality Control:** Tune `Aggression` (`0–100`, default `25`) and `Contempt` (`-200..200`, default `8`) directly via UCI.
-- **Independent Opening Book (`5,218` positions):** Combines **205 curated GM lines** with **3,238 CC0 1.0 Lichess ECO lines** (`assets/lichess_openings.txt`, license in `assets/LICHESS_OPENINGS_LICENSE.txt`) — **zero Stockfish book data**.
+- **Gen 8.1 NNUE (`512/512` Alive Neurons, **`+137 Elo`** vs Gen 7.0!):** Discovered that the v5–v7 trainer had killed **456/512 (89.1%)** of hidden neurons (`nz=9.6%`). Switched to **Binary Cross-Entropy (BCE) loss**, **positive hidden bias initialization (`+0.20`)**, **true decoupled AdamW (`wd_ft=0.50, wd_out=0.10`)**, and **automatic dead-neuron revival**. Trained on **1,727,242 unique pure, objective (`agg=0`) positions** (**3.43M effective mirror-aug samples**) seeded from **3,238 Lichess CC0 openings** → **`512/512` alive**, **`91.5%` non-zero**, `tr=0.00235 / val=0.00257` (`1.09×` ratio), scoring **`16.5 – 7.5`** (`W:11 D:11 L:2`) vs Gen 7.0!
+- **Full-Range Correction History + 1-Ply Continuation CorrHist (**`+70 Elo`**!):** Fixed the old `±21 cp` effective cap in `src/movepick.rs` to allow real `±160 cp` corrections across `pawn` / `minor` / `major` / **`1-ply continuation`** tables — scoring **`12.0 – 8.0`** (`W:8 D:8 L:4`) against `7.1` search with the exact same NNUE and NPS!
+- **i64-Safe SIMD SCReLU Reduction:** Upgraded AVX-512BW and AVX2 final lane reductions to `i64`, preventing any possible `i32` overflow under 512/512 fully active neurons.
+- **AEGIS King-Danger Pruning Guards & PV Singular Extensions (`depth >= 10`):** Zero-sum king-pressure eval, king-danger guards on `RFP`/`Razoring`/`NMP`, and tuneable `Aggression` (`0–100`) & `Contempt` (`-200..200`).
+- **Independent Opening Book (`5,218` positions):** **205 curated GM lines** + **3,238 CC0 1.0 Lichess ECO lines** (`assets/lichess_openings.txt`, license in `assets/LICHESS_OPENINGS_LICENSE.txt`) — **zero Stockfish book or NNUE data**.
 
 ---
 
@@ -66,20 +65,27 @@ Download the latest ready-to-play release from the **[GitHub Releases](https://g
 
 All matches are real, unedited games played on a single CPU thread (`Hash=64 MB`). Raw PGNs and JSON logs live in [`matches/`](matches/).
 
-### Head-to-Head (`matches/gen7_nnue_benchmark.json` & `matches/v7_aegis_benchmark.json`)
+### Head-to-Head (`matches/kryvex_v8_benchmark.json`, `matches/gen7_nnue_benchmark.json`, `matches/v7_aegis_benchmark.json`)
 
 | Matchup | Score | W – D – L | Est. Elo | Avg Depth / NPS |
 |---|---|---|---|---|
-| **Gen 7.0 (`1.86M` pure-NNUE) vs Gen 5.1** (`24g, 250ms`) | **13.5 – 10.5** | **9 – 9 – 6** | **+44 Elo** | `d14.5 @ 1.81M` vs `d14.3 @ 1.79M` |
-| **Kryvex 7.0 AEGIS (`Aggr=25`) vs 6.0 APEX** (`12g, 250ms`) | **7.0 – 5.0** | **5 – 4 – 3** | **+58 Elo** | `d13.8 @ 1.71M` vs `d14.9 @ 1.71M` |
-| Kryvex 7.0 Pure (`Aggr=0`) vs 6.0 APEX (`12g, 250ms`) | 6.5 – 5.5 | 3 – 7 – 2 | +29 Elo | `d16.4 @ 2.06M` vs `d17.5 @ 2.06M` |
+| **Gen 8.1 (`512/512` alive) vs Gen 7.0 (`56/512`)** (`24g, 200ms`) | **16.5 – 7.5** | **11 – 11 – 2** | **+137 Elo** | `d13.4 @ 1.50M` vs `d13.2 @ 1.41M` |
+| **v8 CorrHist±160+Cont vs v7.1 Base** (`20g, 200ms`, same NNUE) | **12.0 – 8.0** | **8 – 8 – 4** | **+70 Elo** | `d13.3 @ 1.66M` vs `d13.3 @ 1.66M` |
+| **Gen 8.1 (`1.73M`) vs g8_wd050 (`717K`)** (`16g, 200ms`) | **10.0 – 6.0** | **7 – 6 – 3** | **+89 Elo** | `d13.1 @ 1.54M` vs `d13.2 @ 1.53M` |
+| **Gen 7.0 (`1.86M` pure-NNUE) vs Gen 5.1** (`24g, 250ms`) | 13.5 – 10.5 | 9 – 9 – 6 | +44 Elo | `d14.5 @ 1.81M` vs `d14.3 @ 1.79M` |
+| **Kryvex 7.0 AEGIS vs 6.0 APEX** (`12g, 250ms`) | 7.0 – 5.0 | 5 – 4 – 3 | +58 Elo | `d13.8 @ 1.71M` vs `d14.9 @ 1.71M` |
 
 ### Stockfish 19 Calibration Ladder (`UCI_LimitStrength`, `350 ms/move`)
 
-| Opponent | Kryvex 7.1 (Gen 7.0) | Kryvex 7.0 (Gen 5.1) | Best Depth / NPS |
+| Opponent | **Kryvex 8.0 TITAN** | Kryvex 7.1 (Gen 7.0) | Kryvex 8.0 Avg Depth / NPS |
 |---|---|---|---|
-| **SF19-2800** | 1.0 – 3.0 (`W:0 D:2 L:2`) | 1.0 – 3.0 (`W:1 D:0 L:3`) | `d14.8 @ 1.72M NPS` |
-| **SF19-3000** | **1.0 – 3.0 (`W:0 D:2 L:2`, −191 Elo)** | 0.5 – 3.5 (`W:0 D:1 L:3`) | **`d19.2 @ 1.93M NPS`** (v7.0) |
+| **SF19-2800** | **1.5 – 2.5 (`W:1 D:1 L:2`, −89 Elo)** | 1.0 – 3.0 (`W:0 D:2 L:2`) | `d13.8 @ 1.46M NPS` |
+| **SF19-3000** | **1.0 – 3.0 (`W:0 D:2 L:2`, −191 Elo)** | **1.0 – 3.0 (`W:0 D:2 L:2`)** | `d14.1 @ 1.46M NPS` |
+| **SF19-3190** *(max WASM)* | **1.0 – 3.0 (`W:0 D:2 L:2`, −191 Elo)** | — | `d15.8 @ 1.54M NPS` |
+
+### Full Uncapped Stockfish 19 (`500 ms/move`, `matches/kryvex_v8_vs_sf19_6g.json`)
+
+- **Score:** **`0.5 – 5.5`** (`W:0 D:1 L:5`) — held **G5 (Grünfeld: Exchange Attack, White)** to a **`1/2–1/2` threefold draw** in 37 moves reaching **`d18.6 @ 1.71M NPS`** (1.5 plies deeper than SF19's `d17.1 @ 319K NPS`!).
 
 ### 6-Game Showdown vs Full Uncapped Stockfish 19 (`500 ms/move`)
 
@@ -168,6 +174,7 @@ cargo test --release
 
 | Version | Key Milestone |
 |---|---|
+| **8.0 TITAN** | **`512/512` alive BCE+AdamW NNUE (`1.73M` Lichess-seeded pos, **`+137 Elo`** vs Gen 7.0)** + **CorrHist `±160 cp` + 1-ply ContCorrHist (**`+70 Elo`**)** + `i64`-safe SIMD; `1.5–2.5` vs SF19-2800, `1.0–3.0` vs SF19-3190, G5 draw vs full SF19 (`d18.6`) |
 | **7.1 AEGIS** | Gen 7.0 pure-NNUE network (`1.86M` pos / `3.69M` aug, 45 ep, `val=0.002859`): **`+44 Elo` vs Gen 5.1**, **`1.0–3.0` vs SF19-3000**, `−24.6%` bench nodes |
 | **7.0 AEGIS** | Zero-sum king-pressure fix, AEGIS king-danger pruning guards, PV singular extensions (**`+58 Elo` vs 6.0**, 2nd draw vs full SF19) |
 | **6.0 APEX** | `Aggression` & king-hunt LMR style (**`2.0–2.0` vs SF19-2800**, **1st-ever draw vs full SF19**) |

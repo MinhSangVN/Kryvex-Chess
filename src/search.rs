@@ -410,7 +410,8 @@ impl<'a> Worker<'a> {
     #[inline]
     fn eval(&mut self, ply: usize) -> Score {
         let raw = self.raw_eval(ply);
-        self.h.correct_eval(&self.pos, raw)
+        let prev1 = if ply > 0 { self.last_move_info[ply] } else { None };
+        self.h.correct_eval(&self.pos, raw, prev1)
     }
 
     #[inline]
@@ -628,7 +629,8 @@ impl<'a> Worker<'a> {
         let static_eval = if in_check {
             INF
         } else {
-            let mut ev = self.h.correct_eval(&self.pos, raw_eval);
+            let p1 = if ply > 0 { self.last_move_info[ply] } else { None };
+            let mut ev = self.h.correct_eval(&self.pos, raw_eval, p1);
             if let Some(e) = tt_entry {
                 let tt_sc = score_from_tt(e.score, ply);
                 if tt_sc.abs() < MATE_BOUND
@@ -1015,7 +1017,8 @@ impl<'a> Worker<'a> {
                     || (bound == BOUND_LOWER && best_score > static_eval)
                     || (bound == BOUND_UPPER && best_score < static_eval);
                 if should_update {
-                    self.h.update_corrhist(&self.pos, depth, best_score - raw_eval);
+                    let p1 = if ply > 0 { self.last_move_info[ply] } else { None };
+                    self.h.update_corrhist(&self.pos, depth, best_score - raw_eval, p1);
                 }
             }
 

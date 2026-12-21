@@ -484,7 +484,13 @@ fn screlu_dot(
             acc = _mm512_add_epi32(acc, _mm512_add_epi32(p_u, p_t));
             i += 32;
         }
-        return _mm512_reduce_add_epi32(acc) as i64;
+        let mut lanes = [0i32; 16];
+        _mm512_storeu_si512(lanes.as_mut_ptr() as *mut __m512i, acc);
+        let mut sum = 0i64;
+        for &v in &lanes {
+            sum += v as i64;
+        }
+        return sum;
     }
     #[cfg(all(
         target_arch = "x86_64",
@@ -518,12 +524,13 @@ fn screlu_dot(
             acc = _mm256_add_epi32(acc, _mm256_add_epi32(p_u, p_t));
             i += 16;
         }
-        let lo = _mm256_castsi256_si128(acc);
-        let hi = _mm256_extracti128_si256(acc, 1);
-        let s128 = _mm_add_epi32(lo, hi);
-        let s64 = _mm_add_epi32(s128, _mm_srli_si128(s128, 8));
-        let s32 = _mm_add_epi32(s64, _mm_srli_si128(s64, 4));
-        return _mm_cvtsi128_si32(s32) as i64;
+        let mut lanes = [0i32; 8];
+        _mm256_storeu_si256(lanes.as_mut_ptr() as *mut __m256i, acc);
+        let mut sum = 0i64;
+        for &v in &lanes {
+            sum += v as i64;
+        }
+        return sum;
     }
     #[cfg(not(all(target_arch = "x86_64", target_feature = "avx2")))]
     {

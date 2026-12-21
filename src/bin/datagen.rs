@@ -153,23 +153,35 @@ fn play_selfplay_game(
     tt: &mut TranspositionTable,
     opts: &EngineOptions,
     depth: i32,
+    seeds: &[Vec<String>],
     rng: &mut Rng,
 ) -> Vec<TrainingSample> {
     tt.clear();
     let mut pos = Position::startpos();
-    let seed_line = OPENING_SEEDS[rng.range(OPENING_SEEDS.len())];
-    if !seed_line.is_empty() {
-        for tok in seed_line.split_whitespace() {
+    if !seeds.is_empty() {
+        let line = &seeds[rng.range(seeds.len())];
+        for tok in line {
             if let Some(mv) = pos.parse_uci_move(tok) {
                 if !pos.make_move(mv) {
                     break;
                 }
             }
         }
+    } else {
+        let seed_line = OPENING_SEEDS[rng.range(OPENING_SEEDS.len())];
+        if !seed_line.is_empty() {
+            for tok in seed_line.split_whitespace() {
+                if let Some(mv) = pos.parse_uci_move(tok) {
+                    if !pos.make_move(mv) {
+                        break;
+                    }
+                }
+            }
+        }
     }
 
-    // Add 2..=6 random legal moves so positions diversify richly
-    let rand_plies = 2 + rng.range(5);
+    // Add 0..=2 random legal moves for rich diversity without hanging pieces wildly
+    let rand_plies = rng.range(3);
     for _ in 0..rand_plies {
         if let Some(mv) = random_legal_move(&mut pos, rng) {
             pos.make_move(mv);
@@ -293,9 +305,11 @@ fn main() {
         .get(5)
         .map(|s| s.eq_ignore_ascii_case("true") || s == "1")
         .unwrap_or(false);
+    let eval_file: Option<String> = args.get(6).cloned();
 
     println!(
-        "Kryvex Datagen | out={out_path} games={target_games} depth={depth} threads={threads} use_nnue={use_nnue}"
+        "Kryvex Datagen | out={out_path} games={target_games} depth={depth} threads={threads} use_nnue={use_nnue} eval={}",
+        eval_file.as_deref().unwrap_or("default")
     );
     let t0 = Instant::now();
     let done_games = AtomicUsize::new(0);
@@ -304,14 +318,44 @@ fn main() {
     let file = File::create(out_path).expect("create datagen output");
     let writer = Mutex::new(BufWriter::with_capacity(1 << 20, file));
 
+    if let Some(ref p) = eval_file {
+        match kryvex::nnue::load_custom_network(p) {
+            Ok(_) => println!("Loaded custom NNUE weights: {p}"),
+            Err(e) => panic!("failed to load NNUE weights from {p}: {e}"),
+        }
+    }
+
+    // Load diverse Lichess CC0 opening book lines for rich, sound self-play seeds
+    let mut seeds: Vec<Vec<String>> = Vec::new();
+    if let Ok(txt) = std::fs::read_to_string("assets/lichess_openings.txt") {
+        for line in txt.lines() {
+            let line = line.trim();
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            if let Some((_, moves)) = line.split_once('|') {
+                let toks: Vec<String> = moves.split_whitespace().map(|s| s.to_string()).collect();
+                if toks.len() >= 4 {
+                    seeds.push(toks);
+                }
+            }
+        }
+    }
+    let seeds_arc = Arc::new(seeds);
+    println!("Loaded {} diverse Lichess CC0 opening seeds", seeds_arc.len());
+
     let mut opts = EngineOptions::default();
     opts.own_book = false;
     opts.use_nnue = use_nnue;
     opts.hash_mb = 16;
+    opts.aggression = 0; // Pure objective evaluation labels for NNUE training!
+    opts.contempt = 0;
+    opts.eval_file = eval_file;
 
     thread::scope(|scope| {
         for tid in 0..threads {
             let opts_c = opts.clone();
+            let seeds_c = seeds_arc.clone();
             let done_ref = &done_games;
             let samp_ref = &total_samples;
             let w_ref = &writer;
@@ -332,7 +376,7 @@ fn main() {
                     if g >= target_games {
                         break;
                     }
-                    let samples = play_selfplay_game(&mut tt, &opts_c, depth, &mut rng);
+                    let samples = play_selfplay_game(&mut tt, &opts_c, depth, &seeds_c, &mut rng);
                     let sc = samples.len();
                     local_buf.extend(samples);
                     samp_ref.fetch_add(sc, Ordering::Relaxed);
