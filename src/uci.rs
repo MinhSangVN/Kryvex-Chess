@@ -12,7 +12,7 @@ use crate::position::Position;
 use crate::search::{search, EngineOptions, SearchLimits};
 use crate::tt::TranspositionTable;
 
-pub const ENGINE_NAME: &str = "Kryvex 5.0";
+pub const ENGINE_NAME: &str = "Kryvex 6.0 APEX";
 pub const ENGINE_AUTHOR: &str = "Kryvex Chess Contributors";
 
 /// Standard benchmark FEN suite covering openings, sharp middlegames, tactics, and endgames.
@@ -93,7 +93,8 @@ pub fn run_uci_loop() {
                 println!("option name BookPath type string default <empty>");
                 println!("option name UseNNUE type check default true");
                 println!("option name EvalFile type string default assets/kryvex.nnue");
-                println!("option name Contempt type spin default 0 min -200 max 200");
+                println!("option name Contempt type spin default 12 min -200 max 200");
+                println!("option name Aggression type spin default 30 min 0 max 100");
                 println!("option name UCI_ShowWDL type check default false");
                 println!("uciok");
                 let _ = stdout.lock().flush();
@@ -253,6 +254,11 @@ fn handle_setoption(
         "contempt" => {
             if let Ok(c) = value.parse::<i32>() {
                 opts.contempt = c.clamp(-200, 200);
+            }
+        }
+        "aggression" => {
+            if let Ok(a) = value.parse::<i32>() {
+                opts.aggression = a.clamp(0, 100);
             }
         }
         "bookpath" => {

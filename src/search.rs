@@ -25,6 +25,7 @@ use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
+use crate::bitboard::{bishop_attacks, king_attacks, knight_attacks, pop_lsb, rook_attacks};
 use crate::book::{self, OpeningBook};
 use crate::eval::{evaluate, PawnTable};
 use crate::movegen::{generate_moves, MoveList};
@@ -34,8 +35,8 @@ use crate::position::Position;
 use crate::psqt::SEE_VALUE;
 use crate::tt::{is_valid_tt_cutoff, TranspositionTable, BOUND_EXACT, BOUND_LOWER, BOUND_UPPER};
 use crate::types::{
-    is_mate_score, mate_in, mated_in, score_from_tt, score_to_tt, Depth, Move, Score, INF,
-    MATE_BOUND, MAX_PLY,
+    is_mate_score, mate_in, mated_in, score_from_tt, score_to_tt, Color, Depth, Move, PieceType,
+    Score, INF, MATE_BOUND, MAX_PLY,
 };
 
 #[derive(Clone)]
@@ -78,6 +79,8 @@ pub struct EngineOptions {
     pub book_path: Option<String>,
     pub eval_file: Option<String>,
     pub contempt: Score,
+    /// APEX signature aggression (0 = calm positional, 30 = fierce king-hunter, 100 = wild chaos).
+    pub aggression: Score,
 }
 
 impl Default for EngineOptions {
@@ -91,7 +94,8 @@ impl Default for EngineOptions {
             show_wdl: false,
             book_path: None,
             eval_file: None,
-            contempt: 0,
+            contempt: 12,
+            aggression: 30,
         }
     }
 }
@@ -249,6 +253,7 @@ struct Worker<'a> {
     tm: &'a TimeManager,
     stopped: bool,
     contempt: Score,
+    aggression: Score,
     is_main: bool,
 }
 
@@ -260,6 +265,7 @@ impl<'a> Worker<'a> {
         global_nodes: &'a AtomicU64,
         tm: &'a TimeManager,
         contempt: Score,
+        aggression: Score,
         is_main: bool,
     ) -> Self {
         let mut acc_stack = if nnue.is_some() {
@@ -289,6 +295,7 @@ impl<'a> Worker<'a> {
             tm,
             stopped: false,
             contempt,
+            aggression,
             is_main,
         }
     }
@@ -312,12 +319,80 @@ impl<'a> Worker<'a> {
         self.pos.make_null_move();
     }
 
+    /// APEX king-zone attack pressure delta (side-to-move minus opponent), zero in bare endgames.
+    #[inline]
+    fn king_pressure(&self, side: Color) -> Score {
+        if self.pos.phase < 6 {
+            return 0;
+        }
+        let occ = self.pos.occupancy();
+        let opp = side.flip();
+        let opp_king = self.pos.king_sq(opp);
+        let own_king = self.pos.king_sq(side);
+        let opp_zone = king_attacks(opp_king) | (1u64 << opp_king.index());
+        let own_zone = king_attacks(own_king) | (1u64 << own_king.index());
+
+        let score_side = |att: Color, zone: u64| -> Score {
+            let mut danger = 0i32;
+            let mut b = self.pos.piece_bb(att, PieceType::Knight);
+            while b != 0 {
+                let sq = pop_lsb(&mut b);
+                if (knight_attacks(sq) & zone) != 0 {
+                    danger += 2;
+                }
+            }
+            let mut b = self.pos.piece_bb(att, PieceType::Bishop);
+            while b != 0 {
+                let sq = pop_lsb(&mut b);
+                if (bishop_attacks(sq, occ) & zone) != 0 {
+                    danger += 2;
+                }
+            }
+            let mut b = self.pos.piece_bb(att, PieceType::Rook);
+            while b != 0 {
+                let sq = pop_lsb(&mut b);
+                if (rook_attacks(sq, occ) & zone) != 0 {
+                    danger += 3;
+                }
+            }
+            let mut b = self.pos.piece_bb(att, PieceType::Queen);
+            while b != 0 {
+                let sq = pop_lsb(&mut b);
+                if ((bishop_attacks(sq, occ) | rook_attacks(sq, occ)) & zone) != 0 {
+                    danger += 5;
+                }
+            }
+            danger
+        };
+
+        let my_d = score_side(side, opp_zone);
+        let op_d = score_side(opp, own_zone);
+        // Asymmetric APEX flare: rewards launching fierce attacks slightly more than pure defense
+        let raw_diff = my_d * 11 - op_d * 9;
+        let phase_scale = (self.pos.phase.min(24) as i32) * raw_diff / 24;
+        (phase_scale * self.aggression / 100).clamp(-90, 90)
+    }
+
     #[inline(always)]
     fn raw_eval(&mut self, ply: usize) -> Score {
-        if let Some(net) = self.nnue {
+        let base = if let Some(net) = self.nnue {
             self.acc_stack[ply].evaluate(self.pos.side, self.pos.occupancy().count_ones() as usize, net)
         } else {
             evaluate(&self.pos, &mut self.pawn_table)
+        };
+        if self.aggression > 0 {
+            let bonus = self.king_pressure(self.pos.side);
+            // Keep queens on for sharp tactical chaos when attacking!
+            let queens = self.pos.piece_bb(self.pos.side, PieceType::Queen) != 0
+                && self.pos.piece_bb(self.pos.side.flip(), PieceType::Queen) != 0;
+            let q_spark = if queens && self.pos.phase >= 14 {
+                (self.aggression / 10).min(8)
+            } else {
+                0
+            };
+            (base + bonus + q_spark).clamp(-MATE_BOUND + 50, MATE_BOUND - 50)
+        } else {
+            base
         }
     }
 
@@ -737,6 +812,7 @@ impl<'a> Worker<'a> {
 
             // 6. Singular Extensions (conservative margin + Multi-Cut, no tree explosion)
             let mut extension = 0;
+            self.double_exts[ply + 1] = self.double_exts[ply];
             if !is_root
                 && !is_singular
                 && !PV
@@ -758,7 +834,13 @@ impl<'a> Worker<'a> {
                             return 0;
                         }
                         if s_score < s_beta {
-                            extension = 1;
+                            if (PV || tt_pv) && !in_check && s_score < s_beta - 36 && self.double_exts[ply] < 5 {
+                                extension = 2;
+                                self.double_exts[ply + 1] = self.double_exts[ply] + 1;
+                            } else {
+                                extension = 1;
+                                self.double_exts[ply + 1] = self.double_exts[ply];
+                            }
                         } else if s_beta >= beta {
                             return s_beta;
                         }
@@ -806,6 +888,16 @@ impl<'a> Worker<'a> {
                     }
                     if !in_check && raw_eval != INF && (static_eval - raw_eval).abs() > 75 {
                         r_frac -= 320;
+                    }
+                    // APEX King-Hunt LMR: dig deeper when quiet moves march into the enemy king zone!
+                    if self.aggression > 0 {
+                        let opp_k = self.pos.king_sq(self.pos.side).index();
+                        let to_i = mv.to_sq().index();
+                        let df = ((opp_k & 7) as i32 - (to_i & 7) as i32).abs();
+                        let dr = ((opp_k >> 3) as i32 - (to_i >> 3) as i32).abs();
+                        if df <= 2 && dr <= 2 {
+                            r_frac -= (self.aggression * 14).min(520);
+                        }
                     }
                     let hist = self.h.quiet_score(
                         self.pos.side.flip() as usize,
@@ -1158,7 +1250,7 @@ pub fn search(
     let nnue_ref: Option<&NnueNetwork> = nnue_owned.as_ref();
 
     if n_threads == 1 {
-        let mut worker = Worker::new(pos.clone(), tt, nnue_ref, &global_nodes, &tm, opts.contempt, true);
+        let mut worker = Worker::new(pos.clone(), tt, nnue_ref, &global_nodes, &tm, opts.contempt, opts.aggression, true);
         return worker.iterative_deepening(max_depth, opts.show_wdl, print_info);
     }
 
@@ -1171,17 +1263,18 @@ pub fn search(
         for tid in 1..n_threads {
             let p = pos.clone();
             let contempt = opts.contempt;
+            let aggression = opts.aggression;
             let helper_depth = (max_depth + (tid % 2) as Depth).min((MAX_PLY - 2) as Depth);
             helpers.push(scope.spawn(move || {
                 if tid > 1 {
                     thread::sleep(Duration::from_millis(1));
                 }
-                let mut w = Worker::new(p, tt_ref, nnue_ref, gn_ref, tm_ref, contempt, false);
+                let mut w = Worker::new(p, tt_ref, nnue_ref, gn_ref, tm_ref, contempt, aggression, false);
                 w.iterative_deepening(helper_depth, false, false);
             }));
         }
 
-        let mut main_worker = Worker::new(pos.clone(), tt_ref, nnue_ref, gn_ref, tm_ref, opts.contempt, true);
+        let mut main_worker = Worker::new(pos.clone(), tt_ref, nnue_ref, gn_ref, tm_ref, opts.contempt, opts.aggression, true);
         let res = main_worker.iterative_deepening(max_depth, opts.show_wdl, print_info);
         stopped.store(true, Ordering::Relaxed);
         for h in helpers {

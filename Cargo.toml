@@ -1,6 +1,6 @@
 [package]
 name = "kryvex"
-version = "5.0.0"
+version = "6.0.0"
 edition = "2021"
 authors = ["Kryvex Chess Contributors"]
 description = "Kryvex — a high-performance UCI chess engine written from scratch in Rust"
