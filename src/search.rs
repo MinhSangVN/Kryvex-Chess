@@ -219,11 +219,12 @@ impl PvTable {
 
 #[inline]
 fn build_lmr_table() -> [[i32; 64]; 64] {
+    // Fractional LMR table scaled by 1024 (Stockfish / PlentyChess / Viridithas style)
     let mut table = [[0i32; 64]; 64];
     for d in 1..64 {
         for m in 1..64 {
-            let val = 0.82 + (d as f64).ln() * (m as f64).ln() / 2.18;
-            table[d][m] = val.floor() as i32;
+            let val = 0.80 + (d as f64).ln() * (m as f64).ln() / 2.22;
+            table[d][m] = (val * 1024.0) as i32;
         }
     }
     table
@@ -535,6 +536,7 @@ impl<'a> Worker<'a> {
         }
 
         let tt_is_capture = tt_move.is_some() && self.pos.is_tactical(tt_move);
+        let tt_pv = PV || tt_entry.map_or(false, |e| e.is_pv);
 
         // 2. Raw & corrected static evaluation + smarter improving heuristic
         let raw_eval = if in_check {
@@ -779,26 +781,31 @@ impl<'a> Worker<'a> {
             if legal_moves == 1 {
                 score = -self.negamax::<PV>(new_depth, -beta, -alpha, ply + 1, true, false);
             } else {
-                // Late Move Reductions v2 (Stockfish / Reckless / Viridithas inspired)
+                // Late Move Reductions v3 (Fractional x1024, TT-PV, corr-complexity, deeper/shallower re-search)
                 let mut r = 0;
                 if depth >= 3 && legal_moves >= 3 && !is_tactical && !in_check && !gives_check {
                     let d_idx = (depth as usize).min(63);
                     let m_idx = legal_moves.min(63);
-                    r = self.lmr[d_idx][m_idx];
-                    if PV {
-                        r -= 1;
+                    let mut r_frac = self.lmr[d_idx][m_idx];
+                    if tt_pv {
+                        r_frac -= 1024;
                     }
                     if cut_node {
-                        r += 1;
+                        r_frac += 920;
                     }
                     if improving {
-                        r -= 1;
+                        r_frac -= 640;
+                    } else {
+                        r_frac += 360;
                     }
                     if tt_is_capture {
-                        r += 1;
+                        r_frac += 820;
                     }
                     if mv == self.h.killers[ply][0] || mv == self.h.killers[ply][1] {
-                        r -= 1;
+                        r_frac -= 960;
+                    }
+                    if !in_check && raw_eval != INF && (static_eval - raw_eval).abs() > 75 {
+                        r_frac -= 320;
                     }
                     let hist = self.h.quiet_score(
                         self.pos.side.flip() as usize,
@@ -807,8 +814,8 @@ impl<'a> Worker<'a> {
                         prev1,
                         prev2,
                     );
-                    r -= hist / 4096;
-                    r = r.clamp(0, new_depth - 1);
+                    r_frac -= hist / 4;
+                    r = (r_frac / 1024).clamp(0, new_depth - 1);
                 } else if depth >= 3 && legal_moves >= 5 && is_tactical && !gives_check && scores[i] < 0 {
                     r = 1;
                 }
@@ -816,9 +823,12 @@ impl<'a> Worker<'a> {
                 // Zero-window reduced search
                 score = -self.negamax::<false>(new_depth - r, -alpha - 1, -alpha, ply + 1, true, true);
 
-                // Re-search at full depth if reduced search beat alpha
+                // Deeper/shallower adjusted re-search if reduced search beat alpha (Stockfish standard)
                 if score > alpha && r > 0 {
-                    score = -self.negamax::<false>(new_depth, -alpha - 1, -alpha, ply + 1, true, !cut_node);
+                    let do_deeper = score > best_score + 42 + 2 * new_depth;
+                    let do_shallower = score < best_score + new_depth;
+                    let res_depth = (new_depth + do_deeper as i32 - do_shallower as i32).max(0);
+                    score = -self.negamax::<false>(res_depth, -alpha - 1, -alpha, ply + 1, true, !cut_node);
                 }
 
                 // Full-window PVS re-search on PV nodes
@@ -842,7 +852,7 @@ impl<'a> Worker<'a> {
                         self.pv.update(ply, mv);
                     }
                     if score >= beta {
-                        let bonus = (depth * depth * 18).min(2200);
+                        let bonus = (16 * depth * depth + 128 * depth).min(2400);
                         let us_idx = self.pos.side as usize;
                         if !is_tactical {
                             self.h.update_killer(ply, mv);
@@ -922,7 +932,7 @@ impl<'a> Worker<'a> {
                 se,
                 depth.clamp(0, 120) as i8,
                 bound,
-                PV,
+                tt_pv,
             );
         }
 

@@ -1,14 +1,12 @@
-//! Quantized SCReLU Perspective NNUE with AVX2 SIMD & 8 Output Buckets (Kryvex 4.0).
+//! Quantized SCReLU Perspective NNUE with AVX-512 / AVX2 SIMD & 8 Output Buckets (Kryvex 5.0).
 //!
-//! Architecture:
-//! - Format v2 (default): `(768 -> 256) x 2 -> 8` (phase/piece-count output buckets).
-//! - Format v1 (backward-compatible loader): `(768 -> 256) x 2 -> 1`.
+//! Architecture (Format v3): `(768 -> 512) x 2 -> 8` (piece-count output buckets).
 //! - Activation: SCReLU — `clamp(x, 0, QA)^2` with `QA = 255`, `QB = 64`, `EVAL_SCALE = 400`.
 //! - Optimizations:
-//!   - Explicit AVX2 SIMD (`_mm256_add_epi16`, `_mm256_sub_epi16`, `_mm256_mullo_epi16`,
-//!     `_mm256_madd_epi16`) with exact overflow-safe integer bounds.
-//!   - Fused single-pass `add_sub` / `add_sub_sub` accumulator updates (3x-4x less L1 traffic).
-//!   - Compact ~402 KB weight file fitting cleanly in CPU L2 cache.
+//!   - Explicit AVX-512BW SIMD (32 x i16 lanes/op — 2x wider than AVX2, same 16 iterations!)
+//!   - Automatic AVX2 fallback (16 x i16 lanes/op) and portable scalar fallback (ARM64).
+//!   - Fused single-pass `add_sub` / `add_sub_sub` / `add_add_sub_sub` accumulator updates.
+//!   - Compact ~795 KB weight file fitting cleanly in CPU L2 cache.
 
 use std::fs;
 use std::path::Path;
@@ -19,14 +17,13 @@ use crate::position::Position;
 use crate::types::{Color, Move, Piece, PieceType, Score, Square};
 
 pub const INPUT_SIZE: usize = 768;
-pub const HIDDEN_SIZE: usize = 256;
+pub const HIDDEN_SIZE: usize = 512;
 pub const OUTPUT_BUCKETS: usize = 8;
 pub const QA: i32 = 255;
 pub const QB: i32 = 64;
 pub const EVAL_SCALE: i32 = 400;
 pub const MAGIC: &[u8; 4] = b"KRVN";
-pub const FORMAT_VERSION_V1: u32 = 1;
-pub const FORMAT_VERSION_V2: u32 = 2;
+pub const FORMAT_VERSION_V3: u32 = 3;
 pub const DEFAULT_WEIGHTS_PATH: &str = "assets/kryvex.nnue";
 
 /// Select output bucket `[0..8)` by total piece count (2..=32).
@@ -74,23 +71,23 @@ impl NnueNetwork {
         };
         let version = read_u32(4);
         let hidden = read_u32(8) as usize;
+        if version != FORMAT_VERSION_V3 {
+            return Err(format!(
+                "unsupported NNUE version: {version} (expected {FORMAT_VERSION_V3})"
+            ));
+        }
         if hidden != HIDDEN_SIZE {
             return Err(format!(
                 "unsupported NNUE hidden size: {hidden} (expected {HIDDEN_SIZE})"
             ));
         }
 
-        let num_buckets = match version {
-            FORMAT_VERSION_V1 => 1usize,
-            FORMAT_VERSION_V2 => OUTPUT_BUCKETS,
-            _ => return Err(format!("unsupported NNUE version: {version}")),
-        };
-
-        let payload_i16 = INPUT_SIZE * HIDDEN_SIZE + HIDDEN_SIZE + num_buckets * (HIDDEN_SIZE * 2 + 1);
+        let payload_i16 =
+            INPUT_SIZE * HIDDEN_SIZE + HIDDEN_SIZE + OUTPUT_BUCKETS * (HIDDEN_SIZE * 2 + 1);
         let expected_len = header_len + payload_i16 * 2;
         if data.len() != expected_len {
             return Err(format!(
-                "invalid NNUE byte length: got {}, expected {} (v{version})",
+                "invalid NNUE byte length: got {}, expected {}",
                 data.len(),
                 expected_len
             ));
@@ -118,26 +115,14 @@ impl NnueNetwork {
 
         let mut out_weights = Box::new([[0i16; HIDDEN_SIZE * 2]; OUTPUT_BUCKETS]);
         let mut out_bias = [0i16; OUTPUT_BUCKETS];
-
-        if version == FORMAT_VERSION_V1 {
-            let mut single_w = [0i16; HIDDEN_SIZE * 2];
-            for v in single_w.iter_mut() {
+        for b in 0..OUTPUT_BUCKETS {
+            for v in out_weights[b].iter_mut() {
+                // Guarantee |w| <= 127 so mullo_epi16(u, w) NEVER overflows!
                 *v = next_i16().clamp(-127, 127);
             }
-            let single_b = next_i16();
-            for b in 0..OUTPUT_BUCKETS {
-                out_weights[b] = single_w;
-                out_bias[b] = single_b;
-            }
-        } else {
-            for b in 0..OUTPUT_BUCKETS {
-                for v in out_weights[b].iter_mut() {
-                    *v = next_i16().clamp(-127, 127);
-                }
-            }
-            for b in 0..OUTPUT_BUCKETS {
-                out_bias[b] = next_i16();
-            }
+        }
+        for b in 0..OUTPUT_BUCKETS {
+            out_bias[b] = next_i16();
         }
 
         Ok(NnueNetwork {
@@ -153,7 +138,7 @@ impl NnueNetwork {
             INPUT_SIZE * HIDDEN_SIZE + HIDDEN_SIZE + OUTPUT_BUCKETS * (HIDDEN_SIZE * 2 + 1);
         let mut out = Vec::with_capacity(24 + payload_i16 * 2);
         out.extend_from_slice(MAGIC);
-        out.extend_from_slice(&FORMAT_VERSION_V2.to_le_bytes());
+        out.extend_from_slice(&FORMAT_VERSION_V3.to_le_bytes());
         out.extend_from_slice(&(HIDDEN_SIZE as u32).to_le_bytes());
         out.extend_from_slice(&(QA as u32).to_le_bytes());
         out.extend_from_slice(&(QB as u32).to_le_bytes());
@@ -242,11 +227,31 @@ pub fn load_custom_network<P: AsRef<Path>>(path: P) -> Result<(), String> {
     Ok(())
 }
 
-// === Fused AVX2 / Scalar accumulator kernels ===
+// === Fused AVX-512BW / AVX2 / Scalar kernels ===
 
 #[inline(always)]
 fn add_row_inplace(acc: &mut [i16; HIDDEN_SIZE], row: &[i16; HIDDEN_SIZE]) {
-    #[cfg(all(target_arch = "x86_64", target_feature = "avx2"))]
+    #[cfg(all(
+        target_arch = "x86_64",
+        target_feature = "avx512f",
+        target_feature = "avx512bw"
+    ))]
+    unsafe {
+        use std::arch::x86_64::*;
+        let mut i = 0;
+        while i < HIDDEN_SIZE {
+            let a = _mm512_loadu_si512(acc.as_ptr().add(i) as *const __m512i);
+            let r = _mm512_loadu_si512(row.as_ptr().add(i) as *const __m512i);
+            _mm512_storeu_si512(acc.as_mut_ptr().add(i) as *mut __m512i, _mm512_add_epi16(a, r));
+            i += 32;
+        }
+        return;
+    }
+    #[cfg(all(
+        target_arch = "x86_64",
+        target_feature = "avx2",
+        not(all(target_feature = "avx512f", target_feature = "avx512bw"))
+    ))]
     unsafe {
         use std::arch::x86_64::*;
         let mut i = 0;
@@ -273,7 +278,29 @@ fn fused_add_sub(
     add: &[i16; HIDDEN_SIZE],
     sub: &[i16; HIDDEN_SIZE],
 ) {
-    #[cfg(all(target_arch = "x86_64", target_feature = "avx2"))]
+    #[cfg(all(
+        target_arch = "x86_64",
+        target_feature = "avx512f",
+        target_feature = "avx512bw"
+    ))]
+    unsafe {
+        use std::arch::x86_64::*;
+        let mut i = 0;
+        while i < HIDDEN_SIZE {
+            let s = _mm512_loadu_si512(src.as_ptr().add(i) as *const __m512i);
+            let a = _mm512_loadu_si512(add.as_ptr().add(i) as *const __m512i);
+            let b = _mm512_loadu_si512(sub.as_ptr().add(i) as *const __m512i);
+            let res = _mm512_sub_epi16(_mm512_add_epi16(s, a), b);
+            _mm512_storeu_si512(dst.as_mut_ptr().add(i) as *mut __m512i, res);
+            i += 32;
+        }
+        return;
+    }
+    #[cfg(all(
+        target_arch = "x86_64",
+        target_feature = "avx2",
+        not(all(target_feature = "avx512f", target_feature = "avx512bw"))
+    ))]
     unsafe {
         use std::arch::x86_64::*;
         let mut i = 0;
@@ -303,7 +330,30 @@ fn fused_add_sub_sub(
     sub1: &[i16; HIDDEN_SIZE],
     sub2: &[i16; HIDDEN_SIZE],
 ) {
-    #[cfg(all(target_arch = "x86_64", target_feature = "avx2"))]
+    #[cfg(all(
+        target_arch = "x86_64",
+        target_feature = "avx512f",
+        target_feature = "avx512bw"
+    ))]
+    unsafe {
+        use std::arch::x86_64::*;
+        let mut i = 0;
+        while i < HIDDEN_SIZE {
+            let s = _mm512_loadu_si512(src.as_ptr().add(i) as *const __m512i);
+            let a = _mm512_loadu_si512(add.as_ptr().add(i) as *const __m512i);
+            let b = _mm512_loadu_si512(sub1.as_ptr().add(i) as *const __m512i);
+            let c = _mm512_loadu_si512(sub2.as_ptr().add(i) as *const __m512i);
+            let res = _mm512_sub_epi16(_mm512_sub_epi16(_mm512_add_epi16(s, a), b), c);
+            _mm512_storeu_si512(dst.as_mut_ptr().add(i) as *mut __m512i, res);
+            i += 32;
+        }
+        return;
+    }
+    #[cfg(all(
+        target_arch = "x86_64",
+        target_feature = "avx2",
+        not(all(target_feature = "avx512f", target_feature = "avx512bw"))
+    ))]
     unsafe {
         use std::arch::x86_64::*;
         let mut i = 0;
@@ -338,7 +388,34 @@ fn fused_add_add_sub_sub(
     sub1: &[i16; HIDDEN_SIZE],
     sub2: &[i16; HIDDEN_SIZE],
 ) {
-    #[cfg(all(target_arch = "x86_64", target_feature = "avx2"))]
+    #[cfg(all(
+        target_arch = "x86_64",
+        target_feature = "avx512f",
+        target_feature = "avx512bw"
+    ))]
+    unsafe {
+        use std::arch::x86_64::*;
+        let mut i = 0;
+        while i < HIDDEN_SIZE {
+            let s = _mm512_loadu_si512(src.as_ptr().add(i) as *const __m512i);
+            let a1 = _mm512_loadu_si512(add1.as_ptr().add(i) as *const __m512i);
+            let a2 = _mm512_loadu_si512(add2.as_ptr().add(i) as *const __m512i);
+            let b1 = _mm512_loadu_si512(sub1.as_ptr().add(i) as *const __m512i);
+            let b2 = _mm512_loadu_si512(sub2.as_ptr().add(i) as *const __m512i);
+            let res = _mm512_sub_epi16(
+                _mm512_sub_epi16(_mm512_add_epi16(_mm512_add_epi16(s, a1), a2), b1),
+                b2,
+            );
+            _mm512_storeu_si512(dst.as_mut_ptr().add(i) as *mut __m512i, res);
+            i += 32;
+        }
+        return;
+    }
+    #[cfg(all(
+        target_arch = "x86_64",
+        target_feature = "avx2",
+        not(all(target_feature = "avx512f", target_feature = "avx512bw"))
+    ))]
     unsafe {
         use std::arch::x86_64::*;
         let mut i = 0;
@@ -375,7 +452,45 @@ fn screlu_dot(
     them: &[i16; HIDDEN_SIZE],
     weights: &[i16; HIDDEN_SIZE * 2],
 ) -> i64 {
-    #[cfg(all(target_arch = "x86_64", target_feature = "avx2"))]
+    #[cfg(all(
+        target_arch = "x86_64",
+        target_feature = "avx512f",
+        target_feature = "avx512bw"
+    ))]
+    unsafe {
+        use std::arch::x86_64::*;
+        let zero = _mm512_setzero_si512();
+        let qa_v = _mm512_set1_epi16(QA as i16);
+        let mut acc = _mm512_setzero_si512();
+        let mut i = 0;
+        while i < HIDDEN_SIZE {
+            let u = _mm512_min_epi16(
+                _mm512_max_epi16(_mm512_loadu_si512(us.as_ptr().add(i) as *const __m512i), zero),
+                qa_v,
+            );
+            let wu = _mm512_loadu_si512(weights.as_ptr().add(i) as *const __m512i);
+            let p_u = _mm512_madd_epi16(_mm512_mullo_epi16(u, wu), u);
+
+            let t = _mm512_min_epi16(
+                _mm512_max_epi16(
+                    _mm512_loadu_si512(them.as_ptr().add(i) as *const __m512i),
+                    zero,
+                ),
+                qa_v,
+            );
+            let wt = _mm512_loadu_si512(weights.as_ptr().add(HIDDEN_SIZE + i) as *const __m512i);
+            let p_t = _mm512_madd_epi16(_mm512_mullo_epi16(t, wt), t);
+
+            acc = _mm512_add_epi32(acc, _mm512_add_epi32(p_u, p_t));
+            i += 32;
+        }
+        return _mm512_reduce_add_epi32(acc) as i64;
+    }
+    #[cfg(all(
+        target_arch = "x86_64",
+        target_feature = "avx2",
+        not(all(target_feature = "avx512f", target_feature = "avx512bw"))
+    ))]
     unsafe {
         use std::arch::x86_64::*;
         let zero = _mm256_setzero_si256();
@@ -388,7 +503,6 @@ fn screlu_dot(
                 qa_v,
             );
             let wu = _mm256_loadu_si256(weights.as_ptr().add(i) as *const __m256i);
-            // |u| <= 255, |wu| <= 127 => |u * wu| <= 32,385 <= i16::MAX (exact, zero overflow!)
             let p_u = _mm256_madd_epi16(_mm256_mullo_epi16(u, wu), u);
 
             let t = _mm256_min_epi16(
@@ -404,7 +518,6 @@ fn screlu_dot(
             acc = _mm256_add_epi32(acc, _mm256_add_epi32(p_u, p_t));
             i += 16;
         }
-        // Horizontal sum of 8 x i32 lanes into i64
         let lo = _mm256_castsi256_si128(acc);
         let hi = _mm256_extracti128_si256(acc, 1);
         let s128 = _mm_add_epi32(lo, hi);
@@ -427,7 +540,7 @@ fn screlu_dot(
 
 /// Dual-perspective hidden accumulator (`[0]` = White view, `[1]` = Black view).
 #[derive(Clone)]
-#[repr(align(32))]
+#[repr(align(64))]
 pub struct Accumulator {
     pub values: [[i16; HIDDEN_SIZE]; 2],
 }
@@ -441,7 +554,6 @@ impl Default for Accumulator {
 }
 
 impl Accumulator {
-    /// Recompute both perspectives completely from the given board state.
     pub fn refresh(&mut self, pos: &Position, net: &NnueNetwork) {
         self.values[0] = net.ft_bias;
         self.values[1] = net.ft_bias;
@@ -456,7 +568,6 @@ impl Accumulator {
         }
     }
 
-    /// Incrementally update `self` from `parent` in a SINGLE fused register pass.
     #[inline]
     pub fn update_from_move(
         &mut self,
@@ -539,7 +650,6 @@ impl Accumulator {
         }
     }
 
-    /// Evaluate the position from side-to-move's perspective (centipawns) using bucketed AVX2 SCReLU.
     #[inline]
     pub fn evaluate(&self, stm: Color, piece_count: usize, net: &NnueNetwork) -> Score {
         let bucket = output_bucket(piece_count);
@@ -586,11 +696,11 @@ mod tests {
     fn roundtrip_bytes() {
         let net = dummy_net();
         let bytes = net.to_bytes();
-        let loaded = NnueNetwork::from_bytes(&bytes).expect("parse v2 ok");
+        let loaded = NnueNetwork::from_bytes(&bytes).expect("parse v3 ok");
         assert_eq!(loaded.out_bias, net.out_bias);
         assert_eq!(loaded.ft_bias[5], net.ft_bias[5]);
         assert_eq!(loaded.ft_weights[12345], net.ft_weights[12345]);
-        assert_eq!(loaded.out_weights[5][300], net.out_weights[5][300]);
+        assert_eq!(loaded.out_weights[5][600], net.out_weights[5][600]);
     }
 
     #[test]

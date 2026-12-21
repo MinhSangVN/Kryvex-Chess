@@ -1,6 +1,6 @@
-//! Pure-Rust multithreaded SCReLU Bucketed NNUE Trainer for Kryvex 4.0.
+//! Pure-Rust multithreaded SCReLU Bucketed NNUE Trainer for Kryvex 5.0.
 //!
-//! Architecture trained: `(768 -> 256) x 2 -> 8` output buckets (by piece count).
+//! Architecture trained: `(768 -> 512) x 2 -> 8` output buckets (by piece count).
 //! Activation: SCReLU — `clamp(x, 0, 1)^2`.
 //! Loss: WDL-sigmoid MSE blending search eval + true game outcome:
 //!   `target = (1 - wdl_lambda) * sigmoid(score / 400.0) + wdl_lambda * game_result`
@@ -107,6 +107,7 @@ struct Grads {
     ft_b: Vec<f32>,
     out_w: Box<[[f32; OUT_SIZE]; OUTPUT_BUCKETS]>,
     out_b: [f32; OUTPUT_BUCKETS],
+    bucket_counts: [usize; OUTPUT_BUCKETS],
     loss_sum: f64,
 }
 
@@ -117,6 +118,7 @@ impl Grads {
             ft_b: vec![0.0; HIDDEN_SIZE],
             out_w: Box::new([[0.0; OUT_SIZE]; OUTPUT_BUCKETS]),
             out_b: [0.0; OUTPUT_BUCKETS],
+            bucket_counts: [0; OUTPUT_BUCKETS],
             loss_sum: 0.0,
         }
     }
@@ -128,6 +130,7 @@ impl Grads {
             self.out_w[b].fill(0.0);
             self.out_b[b] = 0.0;
         }
+        self.bucket_counts = [0; OUTPUT_BUCKETS];
         self.loss_sum = 0.0;
     }
 
@@ -143,6 +146,7 @@ impl Grads {
                 self.out_w[bk][i] += other.out_w[bk][i];
             }
             self.out_b[bk] += other.out_b[bk];
+            self.bucket_counts[bk] += other.bucket_counts[bk];
         }
         self.loss_sum += other.loss_sum;
     }
@@ -285,6 +289,7 @@ fn accum_grads(model: &Model, samples: &[Sample], grads: &mut Grads, wdl_lambda:
         grads.loss_sum += (diff * diff) as f64;
 
         let d_out = 2.0 * diff * pred * (1.0 - pred);
+        grads.bucket_counts[bk] += 1;
         grads.out_b[bk] += d_out;
         let gow = &mut grads.out_w[bk];
 
@@ -354,6 +359,9 @@ fn adam_step(model: &mut Model, adam: &mut Adam, grads: &Grads, batch_len: usize
         model.ft_b[i] = model.ft_b[i].clamp(-1.98, 1.98);
     }
     for bk in 0..OUTPUT_BUCKETS {
+        if grads.bucket_counts[bk] == 0 {
+            continue;
+        }
         for i in 0..OUT_SIZE {
             let g = grads.out_w[bk][i] * inv_n + wd_out * model.out_w[bk][i];
             adam.m_out_w[bk][i] = beta1 * adam.m_out_w[bk][i] + (1.0 - beta1) * g;
@@ -410,7 +418,7 @@ fn main() {
         });
     }
     println!(
-        "Kryvex 4.0 Bucketed NNUE Trainer (8 buckets) | Train (w/ mirror aug): {} | Val: {} | Epochs: {epochs} | Lambda: {wdl_lambda} | LR: {base_lr}",
+        "Kryvex 5.0 Bucketed NNUE Trainer ((768->{HIDDEN_SIZE})x2->{OUTPUT_BUCKETS}) | Train (w/ mirror aug): {} | Val: {} | Epochs: {epochs} | Lambda: {wdl_lambda} | LR: {base_lr}",
         train_set.len(),
         val_set.len()
     );
