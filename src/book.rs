@@ -1,4 +1,8 @@
-//! Built-in Grandmaster opening book + external text/line book loader.
+//! Built-in Grandmaster opening book + CC0 Lichess ECO openings + external book loader.
+//!
+//! Sources (100% open & independent — zero Stockfish book data):
+//! - Curated `GM_LINES` (205 classical GM opening lines)
+//! - `assets/lichess_openings.txt` (3,238 filtered CC0 1.0 lines from `lichess-org/chess-openings`)
 //!
 //! Every built-in line uses standard UCI coordinates and is validated for
 //! full legality by the unit test suite (`cargo test`).
@@ -258,6 +262,8 @@ const GM_LINES: &[(u16, &str)] = &[
     (60, "f2f4 d7d5 g1f3 g8f6 e2e3 g7g6 b2b3 f8g7 c1b2"),
 ];
 
+const LICHESS_OPENINGS: &str = include_str!("../assets/lichess_openings.txt");
+
 impl OpeningBook {
     pub fn empty() -> Self {
         OpeningBook {
@@ -266,6 +272,15 @@ impl OpeningBook {
     }
 
     pub fn add_line(&mut self, weight: u16, uci_line: &str) -> Result<(), String> {
+        self.add_line_inner(weight, uci_line, true)
+    }
+
+    /// Add secondary ECO theory lines (e.g., Lichess CC0) without inflating mainline GM weights.
+    pub fn add_line_capped(&mut self, weight: u16, uci_line: &str) -> Result<(), String> {
+        self.add_line_inner(weight, uci_line, false)
+    }
+
+    fn add_line_inner(&mut self, weight: u16, uci_line: &str, accumulate: bool) -> Result<(), String> {
         let mut pos = Position::startpos();
         for (ply, tok) in uci_line.split_whitespace().enumerate() {
             let mv = pos
@@ -273,7 +288,11 @@ impl OpeningBook {
                 .ok_or_else(|| format!("illegal book move '{tok}' at ply {ply} in '{uci_line}'"))?;
             let list = self.entries.entry(pos.hash).or_default();
             if let Some(existing) = list.iter_mut().find(|(m, _)| *m == mv) {
-                existing.1 = existing.1.saturating_add(weight / 2).max(weight);
+                if accumulate {
+                    existing.1 = existing.1.saturating_add(weight / 2).max(weight);
+                } else {
+                    existing.1 = existing.1.max(weight);
+                }
             } else {
                 list.push((mv, weight));
             }
@@ -287,8 +306,17 @@ impl OpeningBook {
     pub fn build_builtin() -> Self {
         let mut book = OpeningBook::empty();
         for &(weight, line) in GM_LINES {
-            // Silently ignore any line typo in release; unit test checks all of them strictly!
             let _ = book.add_line(weight, line);
+        }
+        for raw in LICHESS_OPENINGS.lines() {
+            let line = raw.trim();
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            if let Some((w_str, moves)) = line.split_once('|') {
+                let w = w_str.trim().parse::<u16>().unwrap_or(12);
+                let _ = book.add_line_capped(w, moves.trim());
+            }
         }
         book
     }
@@ -316,18 +344,32 @@ impl OpeningBook {
         self.entries.len()
     }
 
-    /// Probe the opening book for `pos`. Uses deterministic-yet-varied pseudo-random weighted pick.
+    /// Probe the opening book for `pos`.
+    /// Filters to moves with weight >= 40% of the position's top move so curated GM mainlines
+    /// stay preferred while CC0 Lichess ECO lines cover deeper sidelines seamlessly.
     pub fn probe(&self, pos: &Position, seed: u64) -> Option<Move> {
         let list = self.entries.get(&pos.hash)?;
         if list.is_empty() {
             return None;
         }
-        let total: u32 = list.iter().map(|(_, w)| *w as u32).sum();
+        let max_w = list.iter().map(|(_, w)| *w).max().unwrap_or(0);
+        if max_w == 0 {
+            return None;
+        }
+        let min_w = ((max_w as u32) * 4 / 10).max(1) as u16;
+        let total: u32 = list.iter().filter(|(_, w)| *w >= min_w).map(|(_, w)| *w as u32).sum();
         if total == 0 {
             return None;
         }
         let mut r = ((pos.hash ^ seed).wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 32) as u32 % total;
+        let mut fallback: Option<Move> = None;
         for &(mv, w) in list {
+            if w < min_w {
+                continue;
+            }
+            if fallback.is_none() {
+                fallback = Some(mv);
+            }
             if r < w as u32 {
                 if pos.is_pseudo_legal(mv) {
                     let mut test = pos.clone();
@@ -338,7 +380,7 @@ impl OpeningBook {
             }
             r = r.saturating_sub(w as u32);
         }
-        Some(list[0].0)
+        fallback.or_else(|| Some(list[0].0))
     }
 }
 
@@ -358,5 +400,30 @@ mod tests {
                 .unwrap_or_else(|e| panic!("Invalid built-in book line: {e}"));
         }
         assert!(book.entry_count() > 250, "Expected rich opening book, got {}", book.entry_count());
+    }
+
+    #[test]
+    fn all_lichess_opening_lines_are_legal() {
+        let mut book = OpeningBook::empty();
+        let mut count = 0usize;
+        for raw in LICHESS_OPENINGS.lines() {
+            let line = raw.trim();
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            let (w_str, moves) = line
+                .split_once('|')
+                .unwrap_or_else(|| panic!("Missing weight| prefix in Lichess line: {line}"));
+            let w = w_str
+                .trim()
+                .parse::<u16>()
+                .unwrap_or_else(|e| panic!("Bad weight '{w_str}': {e}"));
+            book.add_line_capped(w, moves.trim())
+                .unwrap_or_else(|e| panic!("Invalid Lichess CC0 line: {e}"));
+            count += 1;
+        }
+        assert!(count >= 3000, "Expected >=3000 Lichess CC0 lines, got {count}");
+        let full = OpeningBook::build_builtin();
+        assert!(full.entry_count() >= 5000, "Expected >=5000 total positions, got {}", full.entry_count());
     }
 }

@@ -14,7 +14,7 @@
   <img src="https://img.shields.io/badge/language-Rust%202021-orange.svg" alt="Rust 2021"/>
   <img src="https://img.shields.io/badge/eval-SCReLU%20NNUE-38bdf8.svg" alt="SCReLU NNUE"/>
   <img src="https://img.shields.io/badge/protocol-UCI-769656.svg" alt="UCI Protocol"/>
-  <img src="https://img.shields.io/badge/opening%20book-808%20positions-f4c95d.svg" alt="Opening Book"/>
+  <img src="https://img.shields.io/badge/opening%20book-5%2C218%20positions-f4c95d.svg" alt="Opening Book"/>
 </p>
 
 ---
@@ -78,12 +78,15 @@ Its search and evaluation design draws conceptual inspiration from classic chess
 - **Passed Pawns**: rank curve, free-advance bonus, king-proximity scaling, and unstoppable-passer rule.
 - **Endgame Scaling** for drawish opposite-colored bishop endings.
 
-### Built-in Grandmaster Opening Book (`src/book.rs`)
-- Ships with **109 curated GM-level opening lines** yielding **808 unique book positions**, all verified for strict legality by `cargo test`:
-  - **1.e4:** Sicilian (Najdorf, Sveshnikov, Dragon, Classical, Kan/Taimanov, Rossolimo, Alapin), Ruy Lopez (Berlin, Marshall, Breyer, Chigorin, Zaitsev), Italian (Giuoco Piano, Two Knights), Petrov, Scotch, French (Winawer, Classical, Tarrasch, Advance), Caro-Kann, Scandinavian, Pirc, Alekhine.
-  - **1.d4:** QGD, QGA, Slav, Semi-Slav, Catalan, Nimzo-Indian, Queen's Indian, Bogo-Indian, King's Indian, Grünfeld, Benoni, Dutch, London, Trompowsky.
-  - **Flank:** English Opening (Symmetrical & Reversed Sicilian), Réti / KIA.
-- Supports loading custom external text books via UCI option `BookPath`.
+### Built-in Opening Book (`src/book.rs` + `assets/lichess_openings.txt`)
+- Ships with **5,218 unique, legality-verified book positions** embedded directly into the binary (**zero Stockfish book data**):
+  - **205 curated GM-level opening lines** (`GM_LINES`, high priority weights `60–100`):
+    - **1.e4:** Sicilian (Najdorf, Sveshnikov, Dragon, Classical, Kan/Taimanov, Rossolimo, Alapin), Ruy Lopez (Berlin, Marshall, Breyer, Chigorin, Zaitsev), Italian (Giuoco Piano, Two Knights), Petrov, Scotch, French (Winawer, Classical, Tarrasch, Advance), Caro-Kann, Scandinavian, Pirc, Alekhine.
+    - **1.d4:** QGD, QGA, Slav, Semi-Slav, Catalan, Nimzo-Indian, Queen's Indian, Bogo-Indian, King's Indian, Grünfeld, Benoni, Dutch, London, Trompowsky.
+    - **Flank:** English Opening (Symmetrical & Reversed Sicilian), Réti / KIA, `1.b3`, `1.f4`.
+  - **3,238 filtered CC0 1.0 Lichess ECO lines** (`assets/lichess_openings.txt`, sourced from [`lichess-org/chess-openings`](https://github.com/lichess-org/chess-openings), license in `assets/LICHESS_OPENINGS_LICENSE.txt`), excluding checkmates, traps, and irregular meme lines (`A00/A02/A03/B00`). Loaded with capped weights so GM mainlines stay preferred while legitimate ECO sidelines remain covered.
+- `probe()` filters to moves within `≥40%` of the position's top weight to prevent weak sidelines from diluting mainline choices.
+- Supports loading custom external text books (`weight|uci moves`) via UCI option `BookPath`.
 
 ---
 
@@ -361,6 +364,7 @@ The video board and pieces use the **Green** board (`9rdwe`) and piece set (`ejg
 - **Reckless** (quiet move-ordering, TT prefetch, capture history concepts)
 - [Patricia](https://github.com/Adam-Kulju/Patricia) (aggressive king-safety / dynamic play inspiration)
 - [chess.com-boards-and-pieces](https://github.com/GiorgioMegrelli/chess.com-boards-and-pieces) (board & piece assets used in the showcase video)
+- [lichess-org/chess-openings](https://github.com/lichess-org/chess-openings) (CC0 1.0 public-domain ECO opening lines integrated in `assets/lichess_openings.txt`)
 
 ---
 
