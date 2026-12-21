@@ -32,8 +32,10 @@ pub struct SearchHeuristics {
     pub cont_history: Box<[[[[i16; 64]; 12]; 64]; 12]>,
     /// Pawn structure correction history: [color][pawn_hash & mask]
     pub pawn_corrhist: Box<[[i32; CORRHIST_SIZE]; 2]>,
-    /// Non-pawn material correction history (helps correct piece/king eval errors)
+    /// Non-pawn minor-piece correction history (Knights & Bishops)
     pub minor_corrhist: Box<[[i32; CORRHIST_SIZE]; 2]>,
+    /// Non-pawn major-piece correction history (Rooks & Queens)
+    pub major_corrhist: Box<[[i32; CORRHIST_SIZE]; 2]>,
 }
 
 impl Default for SearchHeuristics {
@@ -59,6 +61,11 @@ impl SearchHeuristics {
             let ptr = std::alloc::alloc_zeroed(layout) as *mut [[i32; CORRHIST_SIZE]; 2];
             Box::from_raw(ptr)
         };
+        let major_ch = unsafe {
+            let layout = std::alloc::Layout::new::<[[i32; CORRHIST_SIZE]; 2]>();
+            let ptr = std::alloc::alloc_zeroed(layout) as *mut [[i32; CORRHIST_SIZE]; 2];
+            Box::from_raw(ptr)
+        };
         SearchHeuristics {
             killers: [[Move::NONE; 2]; MAX_PLY],
             countermoves: [[Move::NONE; 64]; 12],
@@ -67,6 +74,7 @@ impl SearchHeuristics {
             cont_history: cont,
             pawn_corrhist: pawn_ch,
             minor_corrhist: minor_ch,
+            major_corrhist: major_ch,
         }
     }
 
@@ -179,7 +187,7 @@ impl SearchHeuristics {
     }
 
     #[inline]
-    fn non_pawn_key(pos: &Position) -> usize {
+    fn minor_key(pos: &Position) -> usize {
         let k = (pos.piece_bb(crate::types::Color::White, PieceType::Knight)
             .wrapping_mul(0x9E37_79B9_7F4A_7C15))
             ^ (pos.piece_bb(crate::types::Color::Black, PieceType::Knight)
@@ -187,21 +195,34 @@ impl SearchHeuristics {
             ^ (pos.piece_bb(crate::types::Color::White, PieceType::Bishop)
                 .wrapping_mul(0x94D0_49BB_1331_11EB))
             ^ (pos.piece_bb(crate::types::Color::Black, PieceType::Bishop)
-                .wrapping_mul(0xD6E8_FEB8_6659_FD93))
-            ^ (pos.piece_bb(crate::types::Color::White, PieceType::Rook)
-                .wrapping_mul(0xA076_1D64_78BD_642F))
-            ^ (pos.piece_bb(crate::types::Color::Black, PieceType::Rook)
-                .wrapping_mul(0xE703_7ED1_A0B4_28DB));
+                .wrapping_mul(0xD6E8_FEB8_6659_FD93));
         (k as usize) & CORRHIST_MASK
     }
 
-    /// Correct raw static evaluation using learned pawn & piece correction histories.
+    #[inline]
+    fn major_key(pos: &Position) -> usize {
+        let k = (pos.piece_bb(crate::types::Color::White, PieceType::Rook)
+            .wrapping_mul(0xA076_1D64_78BD_642F))
+            ^ (pos.piece_bb(crate::types::Color::Black, PieceType::Rook)
+                .wrapping_mul(0xE703_7ED1_A0B4_28DB))
+            ^ (pos.piece_bb(crate::types::Color::White, PieceType::Queen)
+                .wrapping_mul(0x2545_F491_4F6C_DD1D))
+            ^ (pos.piece_bb(crate::types::Color::Black, PieceType::Queen)
+                .wrapping_mul(0x94D0_49BB_1331_11EB));
+        (k as usize) & CORRHIST_MASK
+    }
+
+    /// Correct raw static evaluation using learned pawn, minor, & major correction histories.
     #[inline]
     pub fn correct_eval(&self, pos: &Position, raw_eval: Score) -> Score {
         let c = pos.side as usize;
         let p_idx = (pos.pawn_hash as usize) & CORRHIST_MASK;
-        let m_idx = Self::non_pawn_key(pos);
-        let corr = (self.pawn_corrhist[c][p_idx] * 2 + self.minor_corrhist[c][m_idx]) / (CORRHIST_SCALE * 2);
+        let m_idx = Self::minor_key(pos);
+        let j_idx = Self::major_key(pos);
+        let corr = (self.pawn_corrhist[c][p_idx] * 2
+            + self.minor_corrhist[c][m_idx]
+            + self.major_corrhist[c][j_idx])
+            / (CORRHIST_SCALE * 3);
         (raw_eval + corr).clamp(-29_000, 29_000)
     }
 
@@ -212,13 +233,17 @@ impl SearchHeuristics {
         let weight = (depth + 1).min(16);
         let scaled_diff = (diff * CORRHIST_SCALE).clamp(-CORRHIST_LIMIT * 4, CORRHIST_LIMIT * 4);
         let p_idx = (pos.pawn_hash as usize) & CORRHIST_MASK;
-        let m_idx = Self::non_pawn_key(pos);
+        let m_idx = Self::minor_key(pos);
+        let j_idx = Self::major_key(pos);
 
         let pe = &mut self.pawn_corrhist[c][p_idx];
         *pe = ((*pe * (256 - weight) + scaled_diff * weight) / 256).clamp(-CORRHIST_LIMIT * 8, CORRHIST_LIMIT * 8);
 
         let me = &mut self.minor_corrhist[c][m_idx];
         *me = ((*me * (256 - weight) + scaled_diff * weight) / 256).clamp(-CORRHIST_LIMIT * 8, CORRHIST_LIMIT * 8);
+
+        let je = &mut self.major_corrhist[c][j_idx];
+        *je = ((*je * (256 - weight) + scaled_diff * weight) / 256).clamp(-CORRHIST_LIMIT * 8, CORRHIST_LIMIT * 8);
     }
 }
 

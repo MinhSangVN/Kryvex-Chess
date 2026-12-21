@@ -12,7 +12,7 @@ use crate::position::Position;
 use crate::search::{search, EngineOptions, SearchLimits};
 use crate::tt::TranspositionTable;
 
-pub const ENGINE_NAME: &str = "Kryvex 3.0";
+pub const ENGINE_NAME: &str = "Kryvex 4.0";
 pub const ENGINE_AUTHOR: &str = "Kryvex Chess Contributors";
 
 /// Standard benchmark FEN suite covering openings, sharp middlegames, tactics, and endgames.
@@ -146,7 +146,7 @@ pub fn run_uci_loop() {
                 if let Some(net) = crate::nnue::active_network() {
                     let mut acc = crate::nnue::Accumulator::default();
                     acc.refresh(&pos, &net);
-                    let nn = acc.evaluate(pos.side, &net);
+                    let nn = acc.evaluate(pos.side, pos.occupancy().count_ones() as usize, &net);
                     println!("NNUE eval (stm): {nn} cp (active: {})", opts.use_nnue);
                 } else {
                     println!("NNUE eval: <no weights loaded, using HCE>");

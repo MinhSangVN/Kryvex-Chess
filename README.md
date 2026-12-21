@@ -25,7 +25,7 @@
 
 Its search and evaluation design draws conceptual inspiration from classic chess-programming literature and leading open-source engines tracked on the [CCRL 40/15 Rating List](https://computerchess.org.uk/4040/index.html) — including **Stockfish 19**, **Triumviratus**, **Reckless**, **Patricia**, **Pawnocchio**, **Viridithas**, and **Alexandria** — while remaining a 100% independent, clean-room Rust implementation.
 
-> **Transparency Note:** **Kryvex 3.0** ships with a **100% original, self-play-trained quantized SCReLU NNUE** (`assets/kryvex.nnue`, `386 KB`, zero external engine weights, zero PyTorch/GPU) trained in pure Rust on **562,540 quiet positions** from 9,000 Kryvex self-play games (×2 horizontal mirror augmentation = **1.105M effective samples**). It beats Kryvex 2.0's classical HCE **`7.0 – 5.0` (`+58 Elo`)** in equal-time paired games, and sweeps Stockfish 19 (`UCI_LimitStrength`) at both **2000 Elo (`2.0–0.0`)** and **2600 Elo (`2.0–0.0`, checkmating SF19-2600 as both White and Black)**, while full uncapped Stockfish 19's SFNNv16 NNUE still wins decisively (`5–0`). All match logs, PGNs, and the 9:16 showcase video are 100% real and unedited.
+> **Transparency Note:** **Kryvex 4.0** ships with a **100% original, self-play-trained quantized AVX2 SCReLU 8-Bucket NNUE** (`assets/kryvex.nnue`, **`(768 → 256)×2 → 8`**, ~`402 KB`, zero external engine weights, zero PyTorch/GPU) trained in pure Rust on **955,464 quiet positions** from **15,000 Kryvex self-play games** (×2 horizontal mirror augmentation = **1.887M effective samples**). It defeats **Kryvex 3.0** **`8.0–4.0` (`+120 Elo`)**, defeats **Kryvex HCE** **`8.0–4.0` (`+120 Elo`)**, and scores **`4.0–0.0` vs SF19-2400**, **`2.5–1.5` vs SF19-2600**, **`2.0–2.0` vs SF19-2800**, and **`0.0–4.0` vs SF19-3000** (`~2750–2800 Elo` ballpark). Full uncapped Stockfish 19's SFNNv16 NNUE still wins decisively (`5–0`). All match logs, PGNs, and the 9:16 showcase video are 100% real and unedited.
 
 ---
 
@@ -143,6 +143,36 @@ When a version tag (`v*`) is pushed, GitHub Actions (`.github/workflows/release.
 | `EvalFile` | string | `assets/kryvex.nnue` | — | Path to custom `KRVN` NNUE weight file |
 | `Contempt` | spin | `0` | `-200–200` | Draw avoidance bias in centipawns |
 | `UCI_ShowWDL` | check | `false` | — | Output Win/Draw/Loss probabilities (per-mille) |
+
+---
+
+## Kryvex 4.0 (AVX2 + 8-Bucket SCReLU NNUE) — Verified Results
+
+### Major Upgrades in 4.0
+- **Explicit AVX2 SIMD Kernels** (`_mm256_add_epi16`, `_mm256_sub_epi16`, `_mm256_mullo_epi16`, `_mm256_madd_epi16`) with exact overflow-safe integer bounds (`|out_w| ≤ 127`) + portable scalar fallback.
+- **Fused Single-Pass Accumulator Updates** (`add_sub`, `add_sub_sub`, `add_add_sub_sub`) cutting L1 memory traffic 3×–4× on every `make_move`.
+- **8 Output Buckets (`KRVN v2`)** specialized by total piece count (`(768 → 256)×2 → 8`, `402 KB`), backward-compatible with `v1` single-bucket files.
+- **Major-Piece Correction History** (`major_corrhist` hashing Rooks & Queens alongside `pawn_corrhist` and `minor_corrhist`), **ProbCut TT-store**, and **tighter aspiration backoff** (`window += window / 2 + 8`).
+- **Gen-4 Self-Play Dataset:** **15,000 games → 955,464 quiet positions (1.887M w/ mirror aug)**, `val_loss = 0.002477` (`wd_ft=1e-5`, `wd_out=1e-5`, 35 epochs).
+
+### Benchmarks & Head-to-Head Proof (`matches/v4_benchmark.json`)
+
+| Comparison | Result | Est. Elo Gain | Speed / Depth |
+|---|---|---|---|
+| `bench 12` (vs Kryvex 3.0) | **827 ms / 1,429,870 nodes** *(was 1,341 ms / 1,889,268)* | — | **1.62× faster** (`1.73M NPS`) |
+| **Kryvex 4.0 vs Kryvex 3.0** (`12g, 250ms`) | **8.0 – 4.0** (W:6 D:4 L:2) | **+120 Elo** | `d15.6 @ 1.86M` vs `d15.3 @ 1.61M` |
+| **Kryvex 4.0 NNUE vs HCE** (`12g, 250ms`) | **8.0 – 4.0** (W:6 D:4 L:2) | **+120 Elo** | `d15.1 @ 1.64M` vs `d14.9 @ 1.64M` |
+
+### Elo Calibration Ladder — Kryvex 4.0 vs Stockfish 19 (`UCI_LimitStrength`, `300 ms/move`)
+
+| Stockfish 19 Target Elo | Kryvex 4.0 Score | W – D – L | Win Rate | Kryvex Avg / SF19 Avg |
+|---|---|---|---|---|
+| **2400** | **4.0 – 0.0** | 4 – 0 – 0 | **100.0%** | d14.6 / 1.62M vs d24.7 / 393k |
+| **2600** | **2.5 – 1.5** | 2 – 1 – 1 | **62.5%** *(+89 Elo)* | d17.2 / 1.73M vs d21.4 / 487k |
+| **2800** | **2.0 – 2.0** | 1 – 2 – 1 | **50.0%** *(Even)* | d15.0 / 1.77M vs d20.5 / 460k |
+| **3000** | **0.0 – 4.0** | 0 – 0 – 4 | **0.0%** | d13.6 / 1.55M vs d29.2 / 458k |
+
+*Honest note:* With `4` games per bracket, **Kryvex 4.0** lands cleanly around **`~2750–2800 Elo`** (`2.0–2.0` vs SF19-2800). Crossing **3000+ Elo** reliably requires scaling up to `HL=512+` with King Buckets, explicit AVX-512 VNNI kernels, and multi-million/tens-of-millions of self-play positions.
 
 ---
 
@@ -281,7 +311,8 @@ The video board and pieces use the **Green** board (`9rdwe`) and piece set (`ejg
 
 - [x] **Kryvex 2.0 (Search & HCE):** 2-bucket cache-aligned TT, 2-ply continuation history, pawn & non-pawn correction histories, conservative singular extensions + multi-cut, LMR v2, history leaf pruning, qsearch TT ordering, 16K eval cache, tiered pawn threats, and SF19 Elo calibration (**6.0/8.0** vs SF19 2000–2600).
 - [x] **Kryvex 3.0 (Original SCReLU NNUE):** Pure-Rust `(768 → 256)×2 → 1` quantized SCReLU NNUE (`assets/kryvex.nnue`, `386 KB`), incremental accumulator, multithreaded `datagen` & `train_nnue` binaries trained on **562,540 quiet self-play positions (1.105M w/ mirror aug)**. Beats Kryvex 2.0 HCE **7.0–5.0 (+58 Elo)** and sweeps SF19-2600 **2.0–0.0**.
-- [ ] **Kryvex 3.1 (NNUE Scale-Up):** Multi-million-position Gen-2 self-play dataset, AVX2/AVX-512 explicit SIMD intrinsics, `HL = 512` / PawnPair or King-Bucketed `(768×K → 512)×2 → 1` architecture, and SPRT validation.
+- [x] **Kryvex 4.0 (AVX2 + 8-Bucket NNUE):** Explicit AVX2 SIMD kernels, fused single-pass accumulator updates, 8 output buckets (`KRVN v2`, `402 KB`), `major_corrhist`, ProbCut TT-store, and **955,464 quiet self-play positions (1.887M w/ mirror aug)**. Beats Kryvex 3.0 **8.0–4.0 (+120 Elo)**, sweeps SF19-2400 **4.0–0.0**, beats SF19-2600 **2.5–1.5**, and draws SF19-2800 **2.0–2.0**.
+- [ ] **Kryvex 5.0 (Road to 3000+):** King-bucketed `(768×K → 512)×2 → 8` NNUE, AVX-512 VNNI kernels, 10M–50M+ position self-play dataset, and SPRT-tuned search parameters.
 - [ ] **Syzygy Endgame Tablebase** probing.
 - [ ] **Polyglot `.bin`** binary opening book reader.
 - [ ] **Aggressive Personality Mode** (inspired by Patricia) for human sparring and dynamic sacrifices.

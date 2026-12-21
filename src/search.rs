@@ -314,7 +314,7 @@ impl<'a> Worker<'a> {
     #[inline(always)]
     fn raw_eval(&mut self, ply: usize) -> Score {
         if let Some(net) = self.nnue {
-            self.acc_stack[ply].evaluate(self.pos.side, net)
+            self.acc_stack[ply].evaluate(self.pos.side, self.pos.occupancy().count_ones() as usize, net)
         } else {
             evaluate(&self.pos, &mut self.pawn_table)
         }
@@ -655,6 +655,15 @@ impl<'a> Worker<'a> {
                         return 0;
                     }
                     if sc >= pc_beta {
+                        self.tt.store(
+                            pos_hash,
+                            mv,
+                            score_to_tt(sc, ply),
+                            raw_eval.clamp(-30_000, 30_000) as i16,
+                            (pc_depth + 1).clamp(0, 120) as i8,
+                            BOUND_LOWER,
+                            false,
+                        );
                         return sc;
                     }
                 }
@@ -964,8 +973,8 @@ impl<'a> Worker<'a> {
                 } else {
                     break;
                 }
-                window *= 2;
-                if window > 1200 {
+                window += window / 2 + 8;
+                if window > 1000 {
                     alpha = -INF;
                     beta = INF;
                 }
