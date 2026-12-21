@@ -626,11 +626,11 @@ impl<'a> Worker<'a> {
         } else {
             self.raw_eval(ply)
         };
-        let static_eval = if in_check {
-            INF
+        let (static_eval, corr_abs) = if in_check {
+            (INF, 0)
         } else {
             let p1 = if ply > 0 { self.last_move_info[ply] } else { None };
-            let mut ev = self.h.correct_eval(&self.pos, raw_eval, p1);
+            let (mut ev, corr) = self.h.correct_eval_with_delta(&self.pos, raw_eval, p1);
             if let Some(e) = tt_entry {
                 let tt_sc = score_from_tt(e.score, ply);
                 if tt_sc.abs() < MATE_BOUND
@@ -641,7 +641,7 @@ impl<'a> Worker<'a> {
                     ev = tt_sc;
                 }
             }
-            ev
+            (ev, corr.abs())
         };
 
         self.static_evals[ply] = static_eval;
@@ -664,11 +664,11 @@ impl<'a> Worker<'a> {
 
         // 3. Pre-move pruning (non-PV, not in check, not singular search)
         if !PV && !in_check && !is_singular && !is_mate_score(beta) && self.pos.halfmove < 88 {
-            // Reverse Futility Pruning (RFP)
+            // Reverse Futility Pruning (RFP) — Reckless-style CorrHist-uncertainty & blended return
             if depth <= 8 && own_danger < 14 {
-                let rfp_margin = 76 * depth - if improving { 48 } else { 0 };
+                let rfp_margin = 76 * depth + (corr_abs * 2) / 3 - if improving { 48 } else { 0 };
                 if static_eval - rfp_margin >= beta {
-                    return static_eval;
+                    return (static_eval + 2 * beta) / 3;
                 }
             }
 
@@ -795,7 +795,7 @@ impl<'a> Worker<'a> {
                     if depth <= 5 && legal_moves as i32 >= lmp_limit {
                         continue;
                     }
-                    let fp_margin = 82 * depth + 95;
+                    let fp_margin = 82 * depth + 95 + corr_abs / 2;
                     if depth <= 4 && static_eval != INF && static_eval + fp_margin <= alpha {
                         continue;
                     }
@@ -803,6 +803,7 @@ impl<'a> Worker<'a> {
                     if depth <= 3 && legal_moves >= 4 {
                         let hist = self.h.quiet_score(
                             self.pos.side as usize,
+                            self.pos.pawn_hash,
                             moving_piece.index(),
                             mv,
                             prev1,
@@ -812,10 +813,10 @@ impl<'a> Worker<'a> {
                             continue;
                         }
                     }
-                    if depth <= 4 && !self.pos.see_ge(mv, -50 * depth) {
+                    if depth <= 4 && !self.pos.see_ge(mv, -16 * depth * depth) {
                         continue;
                     }
-                } else if depth <= 3 && !mv.is_promo() && !self.pos.see_ge(mv, -85 * depth) {
+                } else if depth <= 3 && !mv.is_promo() && !self.pos.see_ge(mv, -10 * depth * depth - 40 * depth) {
                     continue;
                 }
             }
@@ -851,7 +852,10 @@ impl<'a> Worker<'a> {
                                 self.double_exts[ply + 1] = self.double_exts[ply];
                             }
                         } else if !PV && s_beta >= beta {
-                            return s_beta;
+                            return (s_beta + 2 * beta) / 3;
+                        } else if !PV && (score_from_tt(e.score, ply) >= beta || cut_node) {
+                            // Reckless-style negative extension when TT move isn't singular
+                            extension = -1;
                         }
                     }
                 }
@@ -883,6 +887,9 @@ impl<'a> Worker<'a> {
                     }
                     if cut_node {
                         r_frac += 920;
+                        if tt_move.is_none() {
+                            r_frac += 1024;
+                        }
                     }
                     if improving {
                         r_frac -= 640;
@@ -898,6 +905,8 @@ impl<'a> Worker<'a> {
                     if !in_check && raw_eval != INF && (static_eval - raw_eval).abs() > 75 {
                         r_frac -= 320;
                     }
+                    // Reckless-style CorrHist uncertainty: search deeper when NNUE is uncertain
+                    r_frac -= (corr_abs * 6).min(1200);
                     // AEGIS-APEX King-Zone LMR: dig deeper when quiet moves march into enemy king zone
                     if self.aggression > 0 {
                         let to_i = mv.to_sq().index();
@@ -910,12 +919,13 @@ impl<'a> Worker<'a> {
                     }
                     let hist = self.h.quiet_score(
                         self.pos.side.flip() as usize,
+                        self.pos.pawn_hash,
                         moving_piece.index(),
                         mv,
                         prev1,
                         prev2,
                     );
-                    r_frac -= hist / 4;
+                    r_frac -= (hist / 6).clamp(-2048, 2048);
                     r = (r_frac / 1024).clamp(0, new_depth - 1);
                 } else if depth >= 3 && legal_moves >= 5 && is_tactical && !gives_check && scores[i] < 0 {
                     r = 1;
@@ -960,10 +970,10 @@ impl<'a> Worker<'a> {
                             if let Some((pp, pt)) = prev1 {
                                 self.h.update_counter(pp, pt, mv);
                             }
-                            self.h.update_quiet_history(us_idx, moving_piece.index(), mv, prev1, prev2, bonus);
+                            self.h.update_quiet_history(us_idx, self.pos.pawn_hash, moving_piece.index(), mv, prev1, prev2, bonus);
                             for &qm in &quiet_tried[..quiet_cnt] {
                                 let qp = self.pos.piece_at(qm.from_sq()).index();
-                                self.h.update_quiet_history(us_idx, qp, qm, prev1, prev2, -bonus / 2);
+                                self.h.update_quiet_history(us_idx, self.pos.pawn_hash, qp, qm, prev1, prev2, -bonus / 2);
                             }
                         } else if let Some(cpt) = cap_pt {
                             self.h.update_capture_history(moving_piece.index(), mv.to_sq().index(), cpt, bonus);

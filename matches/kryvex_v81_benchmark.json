@@ -1,0 +1,44 @@
+{
+  "v81_vs_sf2800": {
+    "label": "Kryvex 8.1 RECKLESS vs SF19-2800",
+    "games": 4,
+    "w": 0,
+    "d": 1,
+    "l": 3,
+    "score_a": 0.5,
+    "score_b": 3.5,
+    "elo_diff": "-338",
+    "avg_depth_a": 13.2,
+    "avg_nps_a": 1244018,
+    "avg_depth_b": 18.7,
+    "avg_nps_b": 371318
+  },
+  "v81_vs_sf3000": {
+    "label": "Kryvex 8.1 RECKLESS vs SF19-3000",
+    "games": 4,
+    "w": 1,
+    "d": 3,
+    "l": 0,
+    "score_a": 2.5,
+    "score_b": 1.5,
+    "elo_diff": "+89",
+    "avg_depth_a": 19.6,
+    "avg_nps_a": 1836601,
+    "avg_depth_b": 21.8,
+    "avg_nps_b": 599071
+  },
+  "v81_vs_sf3190": {
+    "label": "Kryvex 8.1 RECKLESS vs SF19-3190",
+    "games": 4,
+    "w": 0,
+    "d": 1,
+    "l": 3,
+    "score_a": 0.5,
+    "score_b": 3.5,
+    "elo_diff": "-338",
+    "avg_depth_a": 15.0,
+    "avg_nps_a": 1568633,
+    "avg_depth_b": 31.0,
+    "avg_nps_b": 593046
+  }
+}

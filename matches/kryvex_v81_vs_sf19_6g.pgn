@@ -1,0 +1,70 @@
+[Event "Kryvex 8.1 RECKLESS vs Stockfish 19 (6-Game Showdown)"]
+[Site "?"]
+[Date "2026.12.21"]
+[Round "1"]
+[White "Kryvex 8.1 RECKLESS"]
+[Black "Stockfish 19"]
+[Result "0-1"]
+[Opening "Sicilian Dragon: Yugoslav"]
+
+1. e4 c5 2. Nf3 d6 3. d4 cxd4 4. Nxd4 Nf6 5. Nc3 g6 6. Be3 Bg7 7. f3 Nc6 8. Qd2 h5 9. O-O-O a6 10. Nxc6 bxc6 11. e5 Nd5 12. Nxd5 cxd5 13. exd6 Rb8 14. c3 e6 15. Bc5 Qa5 16. Ba3 Bd7 17. g3 Bxc3 18. Qxc3 Rc8 19. Qxc8+ Bxc8 20. Be2 Bd7 21. Kb1 O-O 22. Rc1 Rc8 23. Rxc8+ Bxc8 24. Rd1 e5 25. Bd3 Kg7 26. Ka1 d4 27. h4 Be6 28. Be4 Qb5 29. Re1 f5 30. Bb1 d3 31. Rd1 e4 32. Rd2 Qa5 33. Rd1 Bd7 34. Rf1 d2 35. Bc2 e3 36. Bd1 Qb5 37. Rg1 Qc4 38. Bc2 Qxc2 39. b4 Kg8 40. g4 e2 41. gxh5 e1=Q+ 42. Rxe1 dxe1=Q+ 43. Bc1 Qexc1# 0-1
+
+
+[Event "Kryvex 8.1 RECKLESS vs Stockfish 19 (6-Game Showdown)"]
+[Site "?"]
+[Date "2026.12.21"]
+[Round "2"]
+[White "Stockfish 19"]
+[Black "Kryvex 8.1 RECKLESS"]
+[Result "1-0"]
+[Opening "King's Indian: Classical"]
+
+1. d4 Nf6 2. c4 g6 3. Nc3 Bg7 4. e4 d6 5. Nf3 O-O 6. Be2 e5 7. Be3 exd4 8. Nxd4 Nc6 9. f3 Nxd4 10. Bxd4 Nh5 11. Bxg7 Nxg7 12. Qd2 c6 13. O-O-O Qa5 14. h4 Rd8 15. g4 Ne6 16. f4 b5 17. cxb5 cxb5 18. f5 b4 19. Nd5 Ba6 20. Kb1 Bxe2 21. Qxe2 Nc5 22. Qe3 Re8 23. Qh6 Nxe4 24. f6 Nd2+ 25. Rxd2 Re1+ 26. Rxe1 Qxa2+ 27. Kxa2 b3+ 28. Kb1 Kh8 29. Qg7# 1-0
+
+
+[Event "Kryvex 8.1 RECKLESS vs Stockfish 19 (6-Game Showdown)"]
+[Site "?"]
+[Date "2026.12.21"]
+[Round "3"]
+[White "Kryvex 8.1 RECKLESS"]
+[Black "Stockfish 19"]
+[Result "0-1"]
+[Opening "Italian: Two Knights Attack"]
+
+1. e4 e5 2. Nf3 Nc6 3. Bc4 Nf6 4. d3 Bc5 5. c3 a6 6. O-O Ba7 7. a4 d6 8. Nbd2 O-O 9. h3 Be6 10. Bxe6 fxe6 11. b4 Qe8 12. Rb1 h6 13. Rb2 Qg6 14. Nc4 b5 15. Na3 Rab8 16. Re1 Nh5 17. Kh2 Nf6 18. Rg1 Qf7 19. Rf1 g5 20. Ng1 d5 21. axb5 axb5 22. Qe2 Qg7 23. Nf3 g4 24. Rg1 Kh7 25. exd5 exd5 26. d4 exd4 27. cxd4 Ne4 28. Nxb5 g3+ 29. fxg3 Qxg3+ 30. Kh1 Nxd4 31. Nbxd4 Bxd4 32. Be3 Qd6 33. Qd3 Bxb2 34. Bc5 Qg6 35. Qxd5 Nxc5 36. Qxc5 Bg7 37. Qc4 Qg3 38. Nh4 Kh8 39. Qe4 Rf6 40. Nf5 Rxf5 41. Qxf5 Be5 42. Qxe5+ Qxe5 43. g3 Rxb4 44. Rg2 Qe1+ 45. Kh2 Rb1 46. g4 Qe5+ 47. Rg3 Rb2+ 48. Kh1 Qxg3 49. g5 Qh2# 0-1
+
+
+[Event "Kryvex 8.1 RECKLESS vs Stockfish 19 (6-Game Showdown)"]
+[Site "?"]
+[Date "2026.12.21"]
+[Round "4"]
+[White "Stockfish 19"]
+[Black "Kryvex 8.1 RECKLESS"]
+[Result "1-0"]
+[Opening "Queen's Gambit Declined"]
+
+1. d4 d5 2. c4 e6 3. Nc3 Nf6 4. Bg5 Be7 5. e3 O-O 6. Nf3 h6 7. Bxf6 Bxf6 8. Rc1 c6 9. h4 a6 10. g4 Nd7 11. g5 hxg5 12. hxg5 Bxg5 13. Bd3 Bh6 14. Ke2 dxc4 15. Bxc4 b5 16. Qg1 bxc4 17. Rxh6 Rb8 18. Qg3 Rxb2+ 19. Nd2 Re8 20. Rch1 f5 21. Qg6 Kf8 22. Rg1 Qf6 23. Rh8+ Ke7 24. Qxe8+ Kd6 25. Qxc8 Qf7 26. Rd8 g5 27. Kd1 Rb4 28. Rxg5 Rb1+ 29. Kc2 Qh7 30. Nxc4+ Ke7 31. Rxd7+ Kf6 32. Qd8+ Qe7 33. Qxe7# 1-0
+
+
+[Event "Kryvex 8.1 RECKLESS vs Stockfish 19 (6-Game Showdown)"]
+[Site "?"]
+[Date "2026.12.21"]
+[Round "5"]
+[White "Kryvex 8.1 RECKLESS"]
+[Black "Stockfish 19"]
+[Result "0-1"]
+[Opening "Grunfeld: Exchange Attack"]
+
+1. d4 Nf6 2. c4 g6 3. Nc3 d5 4. cxd5 Nxd5 5. e4 Nxc3 6. bxc3 Bg7 7. Bc4 c5 8. Ne2 Nc6 9. Be3 O-O 10. O-O b6 11. dxc5 Qc7 12. Nd4 Ne5 13. Nb5 Qb8 14. Be2 bxc5 15. Bxc5 a6 16. Nd4 Qc7 17. Nb3 a5 18. Bd4 Rd8 19. Qc1 Ba6 20. Bxa6 Rxa6 21. Qf4 Rc6 22. a4 Rb8 23. Nd2 Nc4 24. Qxc7 Rxc7 25. Rfd1 Nb2 26. Rdb1 Bxd4 27. cxd4 Rb4 28. d5 Rc2 29. Nf1 Nd3 30. Rxb4 axb4 31. Ne3 Re2 32. h3 b3 33. Rb1 b2 34. Nc4 Rxe4 35. Nxb2 Rb4 36. a5 Rxb2 37. Rxb2 Nxb2 38. a6 Nc4 39. Kf1 Nb6 40. Ke2 Nxd5 41. a7 Nc7 42. Kd3 Kf8 43. Kc4 Ke8 44. Kc5 Kd7 45. Kb6 Kd6 46. Kb7 e5 47. h4 e4 48. g3 f5 49. Kc8 h6 50. h5 gxh5 51. Kb7 h4 52. gxh4 f4 53. Kb8 e3 54. a8=Q Nxa8 55. fxe3 fxe3 56. Ka7 e2 57. Ka6 Kc6 58. Ka5 e1=Q+ 59. Ka4 Qc3 60. h5 Nb6# 0-1
+
+
+[Event "Kryvex 8.1 RECKLESS vs Stockfish 19 (6-Game Showdown)"]
+[Site "?"]
+[Date "2026.12.21"]
+[Round "6"]
+[White "Stockfish 19"]
+[Black "Kryvex 8.1 RECKLESS"]
+[Result "1-0"]
+[Opening "Ruy Lopez: Marshall Style"]
+
+1. e4 e5 2. Nf3 Nc6 3. Bb5 a6 4. Ba4 Nf6 5. O-O Be7 6. Re1 b5 7. Bb3 O-O 8. c3 d6 9. h3 Nb8 10. d4 Nbd7 11. Nbd2 Bb7 12. Bc2 c5 13. d5 c4 14. b3 Qc7 15. bxc4 bxc4 16. Ba3 a5 17. Ba4 Nb6 18. Bb5 Ba6 19. Rb1 Bxb5 20. Rxb5 Nfd7 21. Qc2 Kh8 22. Reb1 Ra6 23. Nf1 Rc8 24. Bc1 f6 25. h4 h5 26. Be3 g6 27. g4 hxg4 28. N3h2 Kg7 29. Qd1 f5 30. exf5 gxf5 31. Ng3 f4 32. Qxg4+ Kf7 33. Bxb6 Nxb6 34. Nf5 Bf8 35. Qh5+ Kg8 36. Ng4 Bg7 37. Kh2 a4 38. Ngh6+ Kf8 39. Rg1 Qd7 40. Rxg7 Qxg7 41. Nxg7 Kxg7 42. Rb1 Rc7 43. Rg1+ Kf8 44. Rg8+ Ke7 45. Qf7# 1-0

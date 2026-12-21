@@ -16,6 +16,9 @@ const MVV_LVA_VICTIM: [i32; 6] = [100, 325, 340, 500, 975, 10_000];
 const MVV_LVA_ATTACKER: [i32; 6] = [10, 32, 34, 50, 97, 100];
 
 const MAX_HISTORY: i32 = 16_384;
+const PAWN_HIST_SIZE: usize = 512;
+const PAWN_HIST_MASK: usize = PAWN_HIST_SIZE - 1;
+const PAWN_HIST_MAX: i32 = 8_192;
 const CORRHIST_SIZE: usize = 16_384;
 const CORRHIST_MASK: usize = CORRHIST_SIZE - 1;
 const CORRHIST_SCALE: i32 = 256;
@@ -27,6 +30,8 @@ pub struct SearchHeuristics {
     pub countermoves: [[Move; 64]; 12],
     /// Butterfly history: [color][from][to]
     pub history: [[[i32; 64]; 64]; 2],
+    /// Pawn-structure-indexed quiet history: [pawn_key & 511][piece][to] (Reckless / SF style)
+    pub pawn_history: Box<[[[i16; 64]; 12]; PAWN_HIST_SIZE]>,
     /// Capture history: [piece][to][captured_pt]
     pub cap_history: [[[i32; 6]; 64]; 12],
     /// 1-ply and 2-ply continuation history: [prev_piece][prev_to][cur_piece][cur_to]
@@ -69,11 +74,17 @@ impl SearchHeuristics {
             let ptr = std::alloc::alloc_zeroed(layout) as *mut [[i32; CORRHIST_SIZE]; 2];
             Box::from_raw(ptr)
         };
+        let pawn_hist = unsafe {
+            let layout = std::alloc::Layout::new::<[[[i16; 64]; 12]; PAWN_HIST_SIZE]>();
+            let ptr = std::alloc::alloc_zeroed(layout) as *mut [[[i16; 64]; 12]; PAWN_HIST_SIZE];
+            Box::from_raw(ptr)
+        };
         let cont_ch = Box::new([[[0i32; 64]; 12]; 2]);
         SearchHeuristics {
             killers: [[Move::NONE; 2]; MAX_PLY],
             countermoves: [[Move::NONE; 64]; 12],
             history: [[[0; 64]; 64]; 2],
+            pawn_history: pawn_hist,
             cap_history: [[[0; 6]; 64]; 12],
             cont_history: cont,
             pawn_corrhist: pawn_ch,
@@ -95,6 +106,13 @@ impl SearchHeuristics {
             for t in p.iter_mut() {
                 for v in t.iter_mut() {
                     *v = (*v * 3) / 4;
+                }
+            }
+        }
+        for b in self.pawn_history.iter_mut() {
+            for p in b.iter_mut() {
+                for v in p.iter_mut() {
+                    *v = ((*v as i32 * 3) / 4) as i16;
                 }
             }
         }
@@ -134,6 +152,7 @@ impl SearchHeuristics {
     pub fn update_quiet_history(
         &mut self,
         color: usize,
+        pawn_hash: u64,
         piece: usize,
         mv: Move,
         prev1: Option<(usize, usize)>,
@@ -144,6 +163,11 @@ impl SearchHeuristics {
         let to = mv.to_sq().index();
         Self::gravity(&mut self.history[color][from][to], bonus);
         if piece < 12 {
+            let ph_idx = (pawn_hash as usize) & PAWN_HIST_MASK;
+            let pe = &mut self.pawn_history[ph_idx][piece][to];
+            let cur = *pe as i32;
+            let clamped = bonus.clamp(-PAWN_HIST_MAX, PAWN_HIST_MAX);
+            *pe = (cur + clamped - (cur * clamped.abs()) / PAWN_HIST_MAX) as i16;
             if let Some((pp, pt)) = prev1 {
                 if pp < 12 && pt < 64 {
                     Self::gravity_i16(&mut self.cont_history[pp][pt][piece][to], bonus);
@@ -168,6 +192,7 @@ impl SearchHeuristics {
     pub fn quiet_score(
         &self,
         color: usize,
+        pawn_hash: u64,
         piece: usize,
         mv: Move,
         prev1: Option<(usize, usize)>,
@@ -177,6 +202,8 @@ impl SearchHeuristics {
         let to = mv.to_sq().index();
         let mut s = self.history[color][from][to];
         if piece < 12 {
+            let ph_idx = (pawn_hash as usize) & PAWN_HIST_MASK;
+            s += self.pawn_history[ph_idx][piece][to] as i32;
             if let Some((pp, pt)) = prev1 {
                 if pp < 12 && pt < 64 {
                     s += self.cont_history[pp][pt][piece][to] as i32;
@@ -217,14 +244,14 @@ impl SearchHeuristics {
         (k as usize) & CORRHIST_MASK
     }
 
-    /// Correct raw static evaluation using pawn, minor, major, & continuation correction histories.
+    /// Returns `(corrected_eval, correction_value)` so search can scale pruning/LMR by eval uncertainty.
     #[inline]
-    pub fn correct_eval(
+    pub fn correct_eval_with_delta(
         &self,
         pos: &Position,
         raw_eval: Score,
         prev1: Option<(usize, usize)>,
-    ) -> Score {
+    ) -> (Score, Score) {
         let c = pos.side as usize;
         let p_idx = (pos.pawn_hash as usize) & CORRHIST_MASK;
         let m_idx = Self::minor_key(pos);
@@ -240,7 +267,21 @@ impl SearchHeuristics {
             }
         }
         let corr = (num / den).clamp(-160, 160);
-        (raw_eval + corr).clamp(-29_000, 29_000)
+        // Reckless-style smooth 50-move draw dampening prevents blind walks into draws
+        let hmc = pos.halfmove.min(100) as i32;
+        let scaled_raw = (raw_eval * (200 - hmc)) / 200;
+        ((scaled_raw + corr).clamp(-29_000, 29_000), corr)
+    }
+
+    /// Correct raw static evaluation using pawn, minor, major, & continuation correction histories.
+    #[inline]
+    pub fn correct_eval(
+        &self,
+        pos: &Position,
+        raw_eval: Score,
+        prev1: Option<(usize, usize)>,
+    ) -> Score {
+        self.correct_eval_with_delta(pos, raw_eval, prev1).0
     }
 
     /// Update correction histories from the residual `(search_score - raw_eval)`.
@@ -354,7 +395,7 @@ pub fn score_all_moves(
         } else if mv == cm {
             scores[i] = 2_800_000;
         } else {
-            scores[i] = h.quiet_score(color, moving.index(), mv, prev1, prev2);
+            scores[i] = h.quiet_score(color, pos.pawn_hash, moving.index(), mv, prev1, prev2);
         }
     }
 }

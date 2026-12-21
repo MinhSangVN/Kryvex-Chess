@@ -19,7 +19,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/MinhSangVN/Kryvex-Chess/releases/latest"><strong>⬇ Download Latest Release (v8.0.0)</strong></a>
+  <a href="https://github.com/MinhSangVN/Kryvex-Chess/releases/latest"><strong>⬇ Download Latest Release (v8.1.0)</strong></a>
   &nbsp;&bull;&nbsp;
   <a href="#quick-start">Quick Start</a>
   &nbsp;&bull;&nbsp;
@@ -49,15 +49,17 @@ Download the latest ready-to-play release from the **[GitHub Releases](https://g
 
 ---
 
-## Highlights — Kryvex 8.0 TITAN (512/512 Alive BCE NNUE + CorrHist±160)
+## Highlights — Kryvex 8.1 RECKLESS (`PawnHistory` + `CorrHist-Uncertainty` + `512/512` BCE NNUE)
 
-**Kryvex 8.0 TITAN** delivers a **~+200 Elo measured jump** over `7.1 AEGIS` through two major breakthroughs — fixing a hidden dead-neuron collapse in the NNUE trainer and unlocking full-range Continuation Correction History:
+**Kryvex 8.1 RECKLESS** studies and cleanly implements proven high-Elo ideas from top pure-Rust engine **[Reckless](https://github.com/codedeliveryservice/Reckless)** (independent MIT implementation, zero copied code/weights/books) on top of **`8.0 TITAN`**'s `512/512` alive BCE NNUE:
 
-- **Gen 8.1 NNUE (`512/512` Alive Neurons, **`+137 Elo`** vs Gen 7.0!):** Discovered that the v5–v7 trainer had killed **456/512 (89.1%)** of hidden neurons (`nz=9.6%`). Switched to **Binary Cross-Entropy (BCE) loss**, **positive hidden bias initialization (`+0.20`)**, **true decoupled AdamW (`wd_ft=0.50, wd_out=0.10`)**, and **automatic dead-neuron revival**. Trained on **1,727,242 unique pure, objective (`agg=0`) positions** (**3.43M effective mirror-aug samples**) seeded from **3,238 Lichess CC0 openings** → **`512/512` alive**, **`91.5%` non-zero**, `tr=0.00235 / val=0.00257` (`1.09×` ratio), scoring **`16.5 – 7.5`** (`W:11 D:11 L:2`) vs Gen 7.0!
-- **Full-Range Correction History + 1-Ply Continuation CorrHist (**`+70 Elo`**!):** Fixed the old `±21 cp` effective cap in `src/movepick.rs` to allow real `±160 cp` corrections across `pawn` / `minor` / `major` / **`1-ply continuation`** tables — scoring **`12.0 – 8.0`** (`W:8 D:8 L:4`) against `7.1` search with the exact same NNUE and NPS!
-- **i64-Safe SIMD SCReLU Reduction:** Upgraded AVX-512BW and AVX2 final lane reductions to `i64`, preventing any possible `i32` overflow under 512/512 fully active neurons.
-- **AEGIS King-Danger Pruning Guards & PV Singular Extensions (`depth >= 10`):** Zero-sum king-pressure eval, king-danger guards on `RFP`/`Razoring`/`NMP`, and tuneable `Aggression` (`0–100`) & `Contempt` (`-200..200`).
-- **Independent Opening Book (`5,218` positions):** **205 curated GM lines** + **3,238 CC0 1.0 Lichess ECO lines** (`assets/lichess_openings.txt`, license in `assets/LICHESS_OPENINGS_LICENSE.txt`) — **zero Stockfish book or NNUE data**.
+- **First-Ever Undefeated Match Win vs `SF19-3000`:** **`2.5 – 1.5`** (`W:1 D:3 L:0`, **`+89 Elo`**, avg `d19.6 @ 1.84M NPS` — won with Black in G2!).
+- **`PawnHistory` (`[pawn_hash & 511][piece][to]`):** Conditions quiet move history on pawn structure for sharper positional ordering and LMR.
+- **CorrHist-Uncertainty Scaling + Blended Returns:** Widens `RFP` / `Futility` margins and reduces `LMR` whenever `|correction|` is large (eval uncertain); returns blended `(eval + 2*beta)/3` on RFP and Multi-Cut cutoffs.
+- **Smooth 50-Move Eval Dampening + Negative Singular Extensions + Quadratic SEE Pruning + `cut_node && !tt_move` LMR:** Beats `8.0 TITAN` **`12.5 – 11.5`** (`W:5 D:15 L:4`, **`+14 Elo`**) while cutting `bench 12` nodes by **`−7.1%`** (`2.00M → 1.86M`). *(Also tested Hindsight Reductions & TT-cutoff quiet bonuses in Pack 2 → scored `10.0–14.0`, reverted.)*
+- **Bullet GPU Training Guide (`tools/bullet_trainer/`):** Documents how to scale Kryvex's `KRVN v3` network to **50M–500M+ positions on free Kaggle/Colab GPUs** using **[Bullet](https://github.com/jw1912/bullet)** (the same Rust GPU trainer used by Reckless).
+- **Gen 8.1 NNUE (`512/512` Alive, `+137 Elo` vs Gen 7.0) + `CorrHist±160 & 1-ply ContCorrHist` (`+70 Elo`) + `i64`-Safe AVX-512BW/AVX2 SIMD.**
+- **Independent Opening Book (`5,218` positions):** **205 curated GM lines** + **3,238 CC0 1.0 Lichess ECO lines** (`assets/lichess_openings.txt`).
 
 ---
 
@@ -69,6 +71,7 @@ All matches are real, unedited games played on a single CPU thread (`Hash=64 MB`
 
 | Matchup | Score | W – D – L | Est. Elo | Avg Depth / NPS |
 |---|---|---|---|---|
+| **Kryvex 8.1 RECKLESS vs 8.0 TITAN** (`24g, 250ms`, same NNUE) | **12.5 – 11.5** | **5 – 15 – 4** | **+14 Elo** | `d14.6 @ 1.52M` vs `d14.4 @ 1.58M` |
 | **Gen 8.1 (`512/512` alive) vs Gen 7.0 (`56/512`)** (`24g, 200ms`) | **16.5 – 7.5** | **11 – 11 – 2** | **+137 Elo** | `d13.4 @ 1.50M` vs `d13.2 @ 1.41M` |
 | **v8 CorrHist±160+Cont vs v7.1 Base** (`20g, 200ms`, same NNUE) | **12.0 – 8.0** | **8 – 8 – 4** | **+70 Elo** | `d13.3 @ 1.66M` vs `d13.3 @ 1.66M` |
 | **Gen 8.1 (`1.73M`) vs g8_wd050 (`717K`)** (`16g, 200ms`) | **10.0 – 6.0** | **7 – 6 – 3** | **+89 Elo** | `d13.1 @ 1.54M` vs `d13.2 @ 1.53M` |
@@ -77,11 +80,11 @@ All matches are real, unedited games played on a single CPU thread (`Hash=64 MB`
 
 ### Stockfish 19 Calibration Ladder (`UCI_LimitStrength`, `350 ms/move`)
 
-| Opponent | **Kryvex 8.0 TITAN** | Kryvex 7.1 (Gen 7.0) | Kryvex 8.0 Avg Depth / NPS |
+| Opponent | **Kryvex 8.1 RECKLESS** | Kryvex 8.0 TITAN | Kryvex 7.1 |
 |---|---|---|---|
-| **SF19-2800** | **1.5 – 2.5 (`W:1 D:1 L:2`, −89 Elo)** | 1.0 – 3.0 (`W:0 D:2 L:2`) | `d13.8 @ 1.46M NPS` |
-| **SF19-3000** | **1.0 – 3.0 (`W:0 D:2 L:2`, −191 Elo)** | **1.0 – 3.0 (`W:0 D:2 L:2`)** | `d14.1 @ 1.46M NPS` |
-| **SF19-3190** *(max WASM)* | **1.0 – 3.0 (`W:0 D:2 L:2`, −191 Elo)** | — | `d15.8 @ 1.54M NPS` |
+| **SF19-2800** | 0.5 – 3.5 (`W:0 D:1 L:3`) | **1.5 – 2.5 (`W:1 D:1 L:2`)** | 1.0 – 3.0 |
+| **SF19-3000** | **2.5 – 1.5 (`W:1 D:3 L:0`, +89 Elo!)** | 1.0 – 3.0 (`W:0 D:2 L:2`) | 1.0 – 3.0 |
+| **SF19-3190** *(max WASM)* | 0.5 – 3.5 (`W:0 D:1 L:3`) | **1.0 – 3.0 (`W:0 D:2 L:2`)** | — |
 
 ### Full Uncapped Stockfish 19 (`500 ms/move`, `matches/kryvex_v8_vs_sf19_6g.json`)
 
@@ -174,6 +177,7 @@ cargo test --release
 
 | Version | Key Milestone |
 |---|---|
+| **8.1 RECKLESS** | `PawnHistory`, CorrHist-uncertainty RFP/FP/LMR, blended returns, smooth 50-move dampening, negative SE, quadratic SEE (**`+14 Elo` vs 8.0**, `−7.1%` nodes, **`2.5–1.5` undefeated vs `SF19-3000`!**) + Bullet GPU trainer guide |
 | **8.0 TITAN** | **`512/512` alive BCE+AdamW NNUE (`1.73M` Lichess-seeded pos, **`+137 Elo`** vs Gen 7.0)** + **CorrHist `±160 cp` + 1-ply ContCorrHist (**`+70 Elo`**)** + `i64`-safe SIMD; `1.5–2.5` vs SF19-2800, `1.0–3.0` vs SF19-3190, G5 draw vs full SF19 (`d18.6`) |
 | **7.1 AEGIS** | Gen 7.0 pure-NNUE network (`1.86M` pos / `3.69M` aug, 45 ep, `val=0.002859`): **`+44 Elo` vs Gen 5.1**, **`1.0–3.0` vs SF19-3000**, `−24.6%` bench nodes |
 | **7.0 AEGIS** | Zero-sum king-pressure fix, AEGIS king-danger pruning guards, PV singular extensions (**`+58 Elo` vs 6.0**, 2nd draw vs full SF19) |
