@@ -1,0 +1,16 @@
+{
+  "search_fixes_vs_v10_32g": {
+    "label": "Search fixes (qsearch+pawn_hash) vs v10",
+    "games": 32,
+    "w": 7,
+    "d": 17,
+    "l": 8,
+    "score_a": 15.5,
+    "score_b": 16.5,
+    "elo_diff": "-11",
+    "avg_depth_a": 13.1,
+    "avg_nps_a": 1635204,
+    "avg_depth_b": 13.0,
+    "avg_nps_b": 1626458
+  }
+}
