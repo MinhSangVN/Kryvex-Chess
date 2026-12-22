@@ -504,21 +504,83 @@ fn adam_step(
     }
 }
 
+fn fit_cal2_scale(samples: &[Sample]) -> f32 {
+    // Incipit-style cal2 WDL calibration: find optimal logistic scale k minimizing BCE(sigmoid(score/k), result).
+    // Rescaling scores by (EVAL_SCALE / k) places every generation onto one canonical 400*logit(E) scale.
+    let mut best_k = EVAL_SCALE as f32;
+    let mut best_loss = f64::INFINITY;
+    let step = (samples.len() / 80_000).max(1);
+    for ki in 120..=720 {
+        if ki % 10 != 0 {
+            continue;
+        }
+        let k = ki as f32;
+        let inv_k = 1.0 / k;
+        let mut loss = 0.0f64;
+        let mut n = 0usize;
+        for s in samples.iter().step_by(step) {
+            let p = sigmoid(s.score * inv_k).clamp(1e-6, 1.0 - 1e-6) as f64;
+            let t = s.result as f64;
+            loss -= t * p.ln() + (1.0 - t) * (1.0 - p).ln();
+            n += 1;
+        }
+        let avg = loss / n.max(1) as f64;
+        if avg < best_loss {
+            best_loss = avg;
+            best_k = k;
+        }
+    }
+    // Fine search +/-10 in steps of 1
+    let coarse = best_k as i32;
+    for ki in (coarse - 10).max(100)..=(coarse + 10).min(800) {
+        let k = ki as f32;
+        let inv_k = 1.0 / k;
+        let mut loss = 0.0f64;
+        let mut n = 0usize;
+        for s in samples.iter().step_by(step) {
+            let p = sigmoid(s.score * inv_k).clamp(1e-6, 1.0 - 1e-6) as f64;
+            let t = s.result as f64;
+            loss -= t * p.ln() + (1.0 - t) * (1.0 - p).ln();
+            n += 1;
+        }
+        let avg = loss / n.max(1) as f64;
+        if avg < best_loss {
+            best_loss = avg;
+            best_k = k;
+        }
+    }
+    best_k
+}
+
 fn main() {
     let args: Vec<String> = env::args().collect();
-    let data_path = args.get(1).map(|s| s.as_str()).unwrap_or("/tmp/kryvex_all.bin");
-    let out_path = args.get(2).map(|s| s.as_str()).unwrap_or("assets/kryvex.nnue");
-    let epochs: usize = args.get(3).and_then(|s| s.parse().ok()).unwrap_or(45);
-    let wdl_lambda: f32 = args.get(4).and_then(|s| s.parse().ok()).unwrap_or(0.20);
-    let base_lr: f32 = args.get(5).and_then(|s| s.parse().ok()).unwrap_or(0.0025);
-    let batch_size: usize = args.get(6).and_then(|s| s.parse().ok()).unwrap_or(8192);
-    let wd_ft: f32 = args.get(7).and_then(|s| s.parse().ok()).unwrap_or(0.05);
-    let wd_out: f32 = args.get(8).and_then(|s| s.parse().ok()).unwrap_or(0.05);
+    let use_cal2 = args.iter().any(|a| a == "--cal2");
+    let pos_args: Vec<&String> = args.iter().skip(1).filter(|a| *a != "--cal2").collect();
+    let data_path = pos_args.get(0).map(|s| s.as_str()).unwrap_or("/tmp/kryvex_all.bin");
+    let out_path = pos_args.get(1).map(|s| s.as_str()).unwrap_or("assets/kryvex.nnue");
+    let epochs: usize = pos_args.get(2).and_then(|s| s.parse().ok()).unwrap_or(45);
+    let wdl_lambda: f32 = pos_args.get(3).and_then(|s| s.parse().ok()).unwrap_or(0.20);
+    let base_lr: f32 = pos_args.get(4).and_then(|s| s.parse().ok()).unwrap_or(0.0025);
+    let batch_size: usize = pos_args.get(5).and_then(|s| s.parse().ok()).unwrap_or(8192);
+    let wd_ft: f32 = pos_args.get(6).and_then(|s| s.parse().ok()).unwrap_or(0.05);
+    let wd_out: f32 = pos_args.get(7).and_then(|s| s.parse().ok()).unwrap_or(0.05);
 
     println!("Loading training data from {data_path} ...");
     let mut all = load_samples(data_path);
     println!("Loaded {} samples", all.len());
     assert!(all.len() >= 1000, "need at least 1000 samples to train");
+
+    if use_cal2 {
+        let k_fit = fit_cal2_scale(&all);
+        let mult = (EVAL_SCALE as f32) / k_fit;
+        let mean_abs: f64 = all.iter().map(|s| s.score.abs() as f64).sum::<f64>() / all.len() as f64;
+        for s in all.iter_mut() {
+            s.score *= mult;
+        }
+        println!(
+            "cal2 WDL calibration applied: fitted k={k_fit:.1} -> rescale x{mult:.4} (canonical EVAL_SCALE={EVAL_SCALE}, raw mean|cp|={mean_abs:.1})"
+        );
+    }
 
     let mut rng_u64 = 0xCAFE_BABE_1234_5678u64;
     for i in (1..all.len()).rev() {

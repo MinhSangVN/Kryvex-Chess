@@ -437,6 +437,7 @@ impl<'a> Worker<'a> {
 
         let in_check = self.pos.in_check();
         let mut stand_pat = -INF;
+        let mut raw_stand_pat = 0;
 
         // Probe TT in quiescence (both for cutoff AND move ordering!)
         let tt_entry = self.tt.probe(self.pos.hash);
@@ -453,7 +454,9 @@ impl<'a> Worker<'a> {
         }
 
         if !in_check {
-            stand_pat = self.eval(ply);
+            raw_stand_pat = self.raw_eval(ply);
+            let p1 = if ply > 0 { self.last_move_info[ply] } else { None };
+            stand_pat = self.h.correct_eval(&self.pos, raw_stand_pat, p1);
             if stand_pat >= beta {
                 return stand_pat;
             }
@@ -529,7 +532,7 @@ impl<'a> Worker<'a> {
         } else {
             BOUND_UPPER
         };
-        let se = if in_check { 0 } else { stand_pat.clamp(-30_000, 30_000) as i16 };
+        let se = if in_check { 0 } else { raw_stand_pat.clamp(-30_000, 30_000) as i16 };
         self.tt.store(
             self.pos.hash,
             best_move,
@@ -861,6 +864,7 @@ impl<'a> Worker<'a> {
                 }
             }
 
+            let pawn_hash_before = self.pos.pawn_hash;
             if !self.make_move_tracked(mv, ply) {
                 continue;
             }
@@ -919,7 +923,7 @@ impl<'a> Worker<'a> {
                     }
                     let hist = self.h.quiet_score(
                         self.pos.side.flip() as usize,
-                        self.pos.pawn_hash,
+                        pawn_hash_before,
                         moving_piece.index(),
                         mv,
                         prev1,

@@ -275,6 +275,22 @@ def train(args: argparse.Namespace) -> None:
     n_all = len(sc)
     print(f"Decoded {n_all:,} samples in {time.time() - t_load:.1f}s")
 
+    if args.cal2:
+        # Incipit-style cal2 WDL calibration: fit k minimizing BCE(sigmoid(score/k), result)
+        step = max(1, n_all // 100000)
+        sc_sub = sc[::step].astype(np.float64)
+        res_sub = res[::step].astype(np.float64)
+        best_k, best_l = float(EVAL_SCALE), 1e9
+        for k in range(120, 721, 5):
+            p = 1.0 / (1.0 + np.exp(-np.clip(sc_sub / k, -20.0, 20.0)))
+            p = np.clip(p, 1e-6, 1.0 - 1e-6)
+            l = -np.mean(res_sub * np.log(p) + (1.0 - res_sub) * np.log(1.0 - p))
+            if l < best_l:
+                best_l, best_k = l, float(k)
+        mult = EVAL_SCALE / best_k
+        sc = (sc * mult).astype(np.float32)
+        print(f"cal2 calibration: fitted k={best_k:.1f} -> rescale x{mult:.4} (canonical scale={EVAL_SCALE:.0}, bce={best_l:.5})")
+
     # Deterministic shuffle & val split
     rng = np.random.default_rng(args.seed)
     perm = rng.permutation(n_all)
@@ -494,6 +510,7 @@ def parse_args() -> argparse.Namespace:
     ap.add_argument("--no-mirror", action="store_false", dest="mirror")
     ap.add_argument("--max-samples", type=int, default=0, help="Optional sample cap (0=all)")
     ap.add_argument("--seed", type=int, default=42)
+    ap.add_argument("--cal2", action="store_true", help="Incipit-style cal2 WDL scale calibration (400*logit(E))")
     ap.add_argument("--cpu", action="store_true", help="Force CPU mode")
     return ap.parse_args()
 

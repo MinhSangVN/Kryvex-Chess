@@ -153,18 +153,62 @@ fn play_selfplay_game(
     tt: &mut TranspositionTable,
     opts: &EngineOptions,
     depth: i32,
+    fixed_nodes: Option<u64>,
+    use_genfens: bool,
     seeds: &[Vec<String>],
     rng: &mut Rng,
-) -> Vec<TrainingSample> {
+) -> (Vec<TrainingSample>, u8, u64, u64) {
     tt.clear();
     let mut pos = Position::startpos();
-    if !seeds.is_empty() {
+    if use_genfens {
+        // Incipit-style opening diversification: 8-9 random legal plies, reject if |eval| > 500
+        let mut found = false;
+        for _attempt in 0..8 {
+            let mut cand = Position::startpos();
+            let rp = 8 + rng.range(2); // 8 or 9 random plies
+            let mut ok = true;
+            for _ in 0..rp {
+                if let Some(mv) = random_legal_move(&mut cand, rng) {
+                    cand.make_move(mv);
+                } else {
+                    ok = false;
+                    break;
+                }
+            }
+            if !ok || cand.is_draw() {
+                continue;
+            }
+            let check_lim = SearchLimits {
+                nodes: Some(2500),
+                ..Default::default()
+            };
+            let stopped = Arc::new(AtomicBool::new(false));
+            let sr = search(&cand, tt, &check_lim, opts, None, stopped, false);
+            if !is_mate_score(sr.score) && sr.score.abs() <= 500 {
+                pos = cand;
+                found = true;
+                break;
+            }
+        }
+        if !found {
+            return (Vec::new(), 1, 0, 0);
+        }
+    } else if !seeds.is_empty() {
         let line = &seeds[rng.range(seeds.len())];
         for tok in line {
             if let Some(mv) = pos.parse_uci_move(tok) {
                 if !pos.make_move(mv) {
                     break;
                 }
+            }
+        }
+        // Add 0..=3 random legal moves after book for richer position coverage
+        let rand_plies = rng.range(4);
+        for _ in 0..rand_plies {
+            if let Some(mv) = random_legal_move(&mut pos, rng) {
+                pos.make_move(mv);
+            } else {
+                return (Vec::new(), 1, 0, 0);
             }
         }
     } else {
@@ -178,27 +222,34 @@ fn play_selfplay_game(
                 }
             }
         }
-    }
-
-    // Add 0..=2 random legal moves for rich diversity without hanging pieces wildly
-    let rand_plies = rng.range(3);
-    for _ in 0..rand_plies {
-        if let Some(mv) = random_legal_move(&mut pos, rng) {
-            pos.make_move(mv);
-        } else {
-            return Vec::new();
+        let rand_plies = rng.range(3);
+        for _ in 0..rand_plies {
+            if let Some(mv) = random_legal_move(&mut pos, rng) {
+                pos.make_move(mv);
+            } else {
+                return (Vec::new(), 1, 0, 0);
+            }
         }
     }
 
-    let limits = SearchLimits {
-        depth: Some(depth),
-        ..Default::default()
+    let limits = if let Some(n) = fixed_nodes {
+        SearchLimits {
+            nodes: Some(n),
+            ..Default::default()
+        }
+    } else {
+        SearchLimits {
+            depth: Some(depth),
+            ..Default::default()
+        }
     };
 
     let mut pending: Vec<(Position, i32)> = Vec::with_capacity(96);
     let mut high_score_streak = 0i32;
     let mut draw_streak = 0i32;
     let mut result: Option<u8> = None; // 2=W, 1=D, 0=B
+    let mut total_nodes = 0u64;
+    let mut total_moves = 0u64;
 
     for ply in 0..180usize {
         if pos.is_draw() {
@@ -227,6 +278,8 @@ fn play_selfplay_game(
 
         let stopped = Arc::new(AtomicBool::new(false));
         let sr = search(&pos, tt, &limits, opts, None, stopped, false);
+        total_nodes += sr.nodes;
+        total_moves += 1;
         let mv = sr.best_move;
         if mv.is_none() || !pos.is_pseudo_legal(mv) {
             result = Some(1);
@@ -289,31 +342,48 @@ fn play_selfplay_game(
 
     let final_res = result.unwrap_or(1);
     let _ = Piece::None;
-    pending
+    let out = pending
         .into_iter()
         .map(|(p, sc)| TrainingSample::encode(&p, sc, final_res))
-        .collect()
+        .collect();
+    (out, final_res, total_nodes, total_moves)
 }
 
 fn main() {
     let args: Vec<String> = env::args().collect();
     let out_path = args.get(1).map(|s| s.as_str()).unwrap_or("/tmp/kryvex_datagen.bin");
     let target_games: usize = args.get(2).and_then(|s| s.parse().ok()).unwrap_or(1200);
-    let depth: i32 = args.get(3).and_then(|s| s.parse().ok()).unwrap_or(5);
+    let mode_arg = args.get(3).map(|s| s.as_str()).unwrap_or("5");
+    let (depth, fixed_nodes, default_genfens) = if let Some(ns) = mode_arg.strip_prefix("nodes:") {
+        let n: u64 = ns.parse().expect("invalid nodes:<N>");
+        (0, Some(n), true)
+    } else {
+        (mode_arg.parse().unwrap_or(5), None, false)
+    };
+    let use_genfens = default_genfens || args.iter().any(|a| a == "--genfens");
     let threads: usize = args.get(4).and_then(|s| s.parse().ok()).unwrap_or(2);
     let use_nnue: bool = args
         .get(5)
         .map(|s| s.eq_ignore_ascii_case("true") || s == "1")
         .unwrap_or(false);
-    let eval_file: Option<String> = args.get(6).cloned();
+    let eval_file: Option<String> = args
+        .get(6)
+        .filter(|s| !s.starts_with("--"))
+        .cloned();
 
     println!(
-        "Kryvex Datagen | out={out_path} games={target_games} depth={depth} threads={threads} use_nnue={use_nnue} eval={}",
+        "Kryvex Datagen | out={out_path} games={target_games} mode={} genfens={use_genfens} threads={threads} use_nnue={use_nnue} eval={}",
+        if let Some(n) = fixed_nodes { format!("nodes:{n}") } else { format!("d{depth}") },
         eval_file.as_deref().unwrap_or("default")
     );
     let t0 = Instant::now();
     let done_games = AtomicUsize::new(0);
     let total_samples = AtomicUsize::new(0);
+    let wins = AtomicUsize::new(0);
+    let draws = AtomicUsize::new(0);
+    let losses = AtomicUsize::new(0);
+    let tot_nodes = std::sync::atomic::AtomicU64::new(0);
+    let tot_moves = std::sync::atomic::AtomicU64::new(0);
 
     let file = File::create(out_path).expect("create datagen output");
     let writer = Mutex::new(BufWriter::with_capacity(1 << 20, file));
@@ -358,6 +428,11 @@ fn main() {
             let seeds_c = seeds_arc.clone();
             let done_ref = &done_games;
             let samp_ref = &total_samples;
+            let wins_ref = &wins;
+            let draws_ref = &draws;
+            let losses_ref = &losses;
+            let tn_ref = &tot_nodes;
+            let tm_ref = &tot_moves;
             let w_ref = &writer;
             scope.spawn(move || {
                 let mut tt = TranspositionTable::new(16);
@@ -376,7 +451,16 @@ fn main() {
                     if g >= target_games {
                         break;
                     }
-                    let samples = play_selfplay_game(&mut tt, &opts_c, depth, &seeds_c, &mut rng);
+                    let (samples, res, gn, gm) = play_selfplay_game(
+                        &mut tt, &opts_c, depth, fixed_nodes, use_genfens, &seeds_c, &mut rng,
+                    );
+                    match res {
+                        2 => { wins_ref.fetch_add(1, Ordering::Relaxed); }
+                        1 => { draws_ref.fetch_add(1, Ordering::Relaxed); }
+                        _ => { losses_ref.fetch_add(1, Ordering::Relaxed); }
+                    }
+                    tn_ref.fetch_add(gn, Ordering::Relaxed);
+                    tm_ref.fetch_add(gm, Ordering::Relaxed);
                     let sc = samples.len();
                     local_buf.extend(samples);
                     samp_ref.fetch_add(sc, Ordering::Relaxed);
@@ -415,8 +499,12 @@ fn main() {
     writer.into_inner().unwrap().flush().unwrap();
     let el = t0.elapsed().as_secs_f64().max(0.01);
     let ts = total_samples.load(Ordering::Relaxed);
+    let w = wins.load(Ordering::Relaxed);
+    let d = draws.load(Ordering::Relaxed);
+    let l = losses.load(Ordering::Relaxed);
+    let avg_n = tot_nodes.load(Ordering::Relaxed) as f64 / tot_moves.load(Ordering::Relaxed).max(1) as f64;
     println!(
-        "DONE: {target_games} games -> {ts} quiet samples in {el:.1}s ({:.0} samp/s) -> {out_path}",
+        "DONE: {target_games} games (W:{w} D:{d} B:{l}, avg_nodes={avg_n:.0}/mv) -> {ts} quiet samples in {el:.1}s ({:.0} samp/s) -> {out_path}",
         ts as f64 / el
     );
 }

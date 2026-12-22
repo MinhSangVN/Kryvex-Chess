@@ -23,6 +23,14 @@ path = "src/bin/datagen.rs"
 name = "train_nnue"
 path = "src/bin/train_nnue.rs"
 
+[[bin]]
+name = "kryvex_az"
+path = "src/bin/kryvex_az.rs"
+
+[[bin]]
+name = "kryvex_lc0"
+path = "src/bin/kryvex_lc0.rs"
+
 [lib]
 name = "kryvex"
 path = "src/lib.rs"
