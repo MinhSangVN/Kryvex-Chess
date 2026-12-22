@@ -1,0 +1,44 @@
+{
+  "v9_vs_bench2800": {
+    "label": "Kryvex 9.0 vs Bench-2800",
+    "games": 4,
+    "w": 1,
+    "d": 1,
+    "l": 2,
+    "score_a": 1.5,
+    "score_b": 2.5,
+    "elo_diff": "-89",
+    "avg_depth_a": 14.9,
+    "avg_nps_a": 1533797,
+    "avg_depth_b": 21.9,
+    "avg_nps_b": 492904
+  },
+  "v9_vs_bench3000": {
+    "label": "Kryvex 9.0 vs Bench-3000",
+    "games": 4,
+    "w": 0,
+    "d": 1,
+    "l": 3,
+    "score_a": 0.5,
+    "score_b": 3.5,
+    "elo_diff": "-338",
+    "avg_depth_a": 14.6,
+    "avg_nps_a": 1359054,
+    "avg_depth_b": 24.2,
+    "avg_nps_b": 468151
+  },
+  "v9_vs_bench3190": {
+    "label": "Kryvex 9.0 vs Bench-3190",
+    "games": 4,
+    "w": 0,
+    "d": 0,
+    "l": 4,
+    "score_a": 0.0,
+    "score_b": 4.0,
+    "elo_diff": "<-400",
+    "avg_depth_a": 15.1,
+    "avg_nps_a": 1501517,
+    "avg_depth_b": 28.0,
+    "avg_nps_b": 564270
+  }
+}

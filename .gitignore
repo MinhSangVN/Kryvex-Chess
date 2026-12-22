@@ -1,0 +1,13 @@
+# Rust build artifacts
+/target/
+**/*.rs.bk
+
+# Temporary / local tool caches
+.venv/
+__pycache__/
+*.pyc
+.DS_Store
+node_modules/
+
+# Keep release videos and match PGNs tracked so the community can inspect them
+# (do not ignore video/*.mp4 or matches/*)

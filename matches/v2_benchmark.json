@@ -1,0 +1,120 @@
+{
+  "v2_vs_v1": {
+    "v2_points": 4.5,
+    "v1_points": 5.5,
+    "wins": 3,
+    "draws": 3,
+    "losses": 4,
+    "estimated_elo_gain": "-35",
+    "v2_avg_depth": 14.8,
+    "v2_avg_nps": 1921555,
+    "v1_avg_depth": 15.7,
+    "v1_avg_nps": 2219027,
+    "games": [
+      {
+        "opening": "Ruy Lopez",
+        "v2_white": true,
+        "result": "1-0",
+        "termination": "Checkmate",
+        "plies": 145
+      },
+      {
+        "opening": "Ruy Lopez",
+        "v2_white": false,
+        "result": "1-0",
+        "termination": "Checkmate",
+        "plies": 99
+      },
+      {
+        "opening": "Sicilian Najdorf",
+        "v2_white": true,
+        "result": "1/2-1/2",
+        "termination": "Insufficient material",
+        "plies": 144
+      },
+      {
+        "opening": "Sicilian Najdorf",
+        "v2_white": false,
+        "result": "1-0",
+        "termination": "Checkmate",
+        "plies": 179
+      },
+      {
+        "opening": "QGD",
+        "v2_white": true,
+        "result": "1-0",
+        "termination": "Checkmate",
+        "plies": 177
+      },
+      {
+        "opening": "QGD",
+        "v2_white": false,
+        "result": "1/2-1/2",
+        "termination": "Adjudicated draw (200 plies)",
+        "plies": 200
+      },
+      {
+        "opening": "Italian",
+        "v2_white": true,
+        "result": "1-0",
+        "termination": "Checkmate",
+        "plies": 139
+      },
+      {
+        "opening": "Italian",
+        "v2_white": false,
+        "result": "1/2-1/2",
+        "termination": "Threefold repetition",
+        "plies": 131
+      },
+      {
+        "opening": "Nimzo-Indian",
+        "v2_white": true,
+        "result": "0-1",
+        "termination": "Checkmate",
+        "plies": 130
+      },
+      {
+        "opening": "Nimzo-Indian",
+        "v2_white": false,
+        "result": "1-0",
+        "termination": "Checkmate",
+        "plies": 125
+      }
+    ]
+  },
+  "elo_ladder": [
+    {
+      "sf_elo": 2000,
+      "v2_points": 1.5,
+      "total": 2,
+      "w": 1,
+      "d": 1,
+      "l": 0
+    },
+    {
+      "sf_elo": 2200,
+      "v2_points": 2.0,
+      "total": 2,
+      "w": 2,
+      "d": 0,
+      "l": 0
+    },
+    {
+      "sf_elo": 2400,
+      "v2_points": 1.5,
+      "total": 2,
+      "w": 1,
+      "d": 1,
+      "l": 0
+    },
+    {
+      "sf_elo": 2600,
+      "v2_points": 1.0,
+      "total": 2,
+      "w": 1,
+      "d": 0,
+      "l": 1
+    }
+  ]
+}

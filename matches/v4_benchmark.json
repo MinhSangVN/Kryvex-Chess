@@ -1,0 +1,144 @@
+{
+  "version": "Kryvex 4.0",
+  "bench_12": {
+    "time_ms": 827,
+    "nodes": 1429870,
+    "nps": 1728984
+  },
+  "v4_vs_v3": {
+    "a_points": 8.0,
+    "b_points": 4.0,
+    "w": 6,
+    "d": 4,
+    "l": 2,
+    "est_elo": "+120",
+    "v4_avg_depth": 15.6,
+    "v4_avg_nps": 1862002,
+    "v3_avg_depth": 15.3,
+    "v3_avg_nps": 1606751,
+    "time_control_ms": 250
+  },
+  "v4_vs_hce": {
+    "a_points": 8.0,
+    "b_points": 4.0,
+    "w": 6,
+    "d": 4,
+    "l": 2,
+    "est_elo": "+120",
+    "nnue_avg_depth": 15.1,
+    "nnue_avg_nps": 1642081,
+    "hce_avg_depth": 14.9,
+    "hce_avg_nps": 1636154,
+    "time_control_ms": 250
+  },
+  "elo_ladder": [
+    {
+      "sf_elo": 2400,
+      "a_points": 4.0,
+      "b_points": 0.0,
+      "w": 4,
+      "d": 0,
+      "l": 0,
+      "est_elo": ">+400",
+      "v4_avg_depth": 14.6,
+      "v4_avg_nps": 1620731,
+      "sf_avg_depth": 24.7,
+      "sf_avg_nps": 393439
+    },
+    {
+      "sf_elo": 2600,
+      "a_points": 2.5,
+      "b_points": 1.5,
+      "w": 2,
+      "d": 1,
+      "l": 1,
+      "est_elo": "+89",
+      "v4_avg_depth": 17.2,
+      "v4_avg_nps": 1731126,
+      "sf_avg_depth": 21.4,
+      "sf_avg_nps": 486847
+    },
+    {
+      "sf_elo": 2800,
+      "a_name": "V4-NNUE",
+      "b_name": "SF19-2800",
+      "a_points": 2.0,
+      "b_points": 2.0,
+      "w": 1,
+      "d": 2,
+      "l": 1,
+      "est_elo": "-0",
+      "a_avg_depth": 15.0,
+      "a_avg_nps": 1768702,
+      "b_avg_depth": 20.5,
+      "b_avg_nps": 460261,
+      "games": [
+        {
+          "opening": "Ruy Lopez",
+          "a_white": true,
+          "result": "0-1",
+          "plies": 118
+        },
+        {
+          "opening": "Ruy Lopez",
+          "a_white": false,
+          "result": "1/2-1/2",
+          "plies": 190
+        },
+        {
+          "opening": "Sicilian Najdorf",
+          "a_white": true,
+          "result": "1/2-1/2",
+          "plies": 190
+        },
+        {
+          "opening": "Sicilian Najdorf",
+          "a_white": false,
+          "result": "0-1",
+          "plies": 96
+        }
+      ]
+    },
+    {
+      "sf_elo": 3000,
+      "a_name": "V4-NNUE",
+      "b_name": "SF19-3000",
+      "a_points": 0.0,
+      "b_points": 4.0,
+      "w": 0,
+      "d": 0,
+      "l": 4,
+      "est_elo": "<-400",
+      "a_avg_depth": 13.6,
+      "a_avg_nps": 1549407,
+      "b_avg_depth": 29.2,
+      "b_avg_nps": 458131,
+      "games": [
+        {
+          "opening": "Ruy Lopez",
+          "a_white": true,
+          "result": "0-1",
+          "plies": 130
+        },
+        {
+          "opening": "Ruy Lopez",
+          "a_white": false,
+          "result": "1-0",
+          "plies": 73
+        },
+        {
+          "opening": "Sicilian Najdorf",
+          "a_white": true,
+          "result": "0-1",
+          "plies": 144
+        },
+        {
+          "opening": "Sicilian Najdorf",
+          "a_white": false,
+          "result": "1-0",
+          "plies": 121
+        }
+      ]
+    }
+  ]
+}
